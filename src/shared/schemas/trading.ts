@@ -87,6 +87,8 @@ export const RiskConfigUpdateSchema = z.object({
 });
 
 export const ProfitTargetPreviewSchema = z.object({
+  exchangeId: z.string().trim().min(2).max(64).default('delta_india_testnet'),
+  accountId: z.string().trim().min(2).max(128).optional(),
   symbol: SymbolSchema,
   targetNetProfitInr: z.number().positive().max(1_000_000),
   side: z.enum(['buy', 'sell']).optional(),
@@ -96,10 +98,26 @@ export const ProfitTargetPreviewSchema = z.object({
 });
 
 export const AutonomousStartSchema = z.object({
+  exchangeId: z.string().trim().min(2).max(64).default('delta_india_testnet'),
+  accountId: z.string().trim().min(2).max(128).optional(),
   symbol: SymbolSchema,
   targetNetProfitInr: z.number().positive().max(500_000),
   maxTrades: z.number().int().min(1).max(500).default(50),
   leverage: z.number().gte(1).lte(3).default(1),
   allowAiAdvisory: z.boolean().default(true),
 });
+
+export const ConnectExchangeAccountSchema = z.object({
+  exchangeId: z.enum(['delta_india_testnet']).default('delta_india_testnet'),
+  label: z.string().trim().min(2).max(80).default('Delta Testnet Account'),
+  apiKey: z.string().trim().min(6).max(256),
+  apiSecret: z.string().trim().min(6).max(512),
+});
+
+export const RotateExchangeAccountSchema = z.object({
+  label: z.string().trim().min(2).max(80).optional(),
+  apiKey: z.string().trim().min(6).max(256),
+  apiSecret: z.string().trim().min(6).max(512),
+});
+
 

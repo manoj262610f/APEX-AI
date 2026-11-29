@@ -14,6 +14,10 @@ import type {
   RiskEvaluationResult,
 } from '../../shared/types/trading.ts';
 import type { DurableTradingStore } from '../database/store.ts';
+import {
+  computeContractGrossPnlUsd,
+  computeContractNotionalUsd,
+} from '../profit-target/engine.ts';
 
 export interface PositionSizeCalculation {
   symbol: string;
@@ -200,7 +204,8 @@ export class RiskEngine {
       decision: RiskEvaluationResult['decision'],
       reason: string,
       calculatedQuantity = 0,
-      calculatedRiskUsd = 0
+      calculatedRiskUsd = 0,
+      computedNotionalUsd?: number
     ): RiskEvaluationResult => {
       this.store.addRiskEvent({
         id: `rsk_${crypto.randomUUID()}`,
@@ -218,6 +223,7 @@ export class RiskEngine {
         reason,
         calculatedQuantity,
         calculatedRiskUsd,
+        ...(computedNotionalUsd !== undefined ? { computedNotionalUsd } : {}),
         steps,
         timestamp: nowIso,
       };
@@ -283,17 +289,27 @@ export class RiskEngine {
       );
     }
 
-    // 6. Symbol & Product specification
-    const productOk = input.product !== null && input.product.state === 'live';
+    // 6. Symbol & Product specification (strict metadata check)
+    const productOk =
+      input.product !== null &&
+      input.product.state === 'live' &&
+      Number.isFinite(input.product.contractValue) &&
+      input.product.contractValue > 0 &&
+      Number.isFinite(input.product.tickSize) &&
+      input.product.tickSize > 0;
     steps.push({
       step: '6. Symbol & Product Spec',
       passed: productOk,
       detail: productOk
-        ? `Product ${input.product!.symbol} (ID ${input.product!.id}) active`
-        : `Product specification missing or inactive for ${input.symbol}`,
+        ? `Product ${input.product!.symbol} (ID ${input.product!.id}, cv=${input.product!.contractValue}) active`
+        : `Product specification or contractValue/tickSize metadata missing/inactive for ${input.symbol}`,
     });
     if (!productOk) {
-      return recordAndReturn(false, 'REJECTED', `Product ${input.symbol} is not available.`);
+      return recordAndReturn(
+        false,
+        'REJECTED',
+        `Product ${input.symbol} is not live or lacks verified contractValue/tickSize metadata.`
+      );
     }
 
     // 7. Order quantity, Stop-Loss, Take-Profit, and Risk/Reward ratio
@@ -335,12 +351,30 @@ export class RiskEngine {
       );
     }
 
-    // 8. Position risk & max position size
-    const contractVal = input.product!.contractValue || 1;
-    const notionalUsd = input.requestedSize * contractVal * entryPrice;
-    const riskUsd = input.requestedSize * contractVal * slDist;
+    // 8. Position risk & max position size (linear & inverse contract accurate)
+    const notionalUsd = computeContractNotionalUsd({
+      contractType: input.product!.contractType,
+      settlingAsset: input.product!.settlingAsset,
+      underlyingAsset: input.product!.underlyingAsset,
+      contractValue: input.product!.contractValue,
+      quantity: input.requestedSize,
+      price: entryPrice,
+    });
+    const riskUsd = Math.abs(
+      computeContractGrossPnlUsd({
+        contractType: input.product!.contractType,
+        settlingAsset: input.product!.settlingAsset,
+        underlyingAsset: input.product!.underlyingAsset,
+        contractValue: input.product!.contractValue,
+        side: input.side,
+        quantity: input.requestedSize,
+        entryPrice,
+        exitPrice: input.stopLoss,
+      })
+    );
     const maxRiskUsd = equity! * (cfg.perTradeRiskPct / 100);
-    const sizeWithinCap = notionalUsd <= cfg.maxPositionSizeUsd && riskUsd <= maxRiskUsd * 1.05;
+    const sizeWithinCap =
+      notionalUsd > 0 && notionalUsd <= cfg.maxPositionSizeUsd && riskUsd <= maxRiskUsd * 1.05;
 
     steps.push({
       step: '8. Position Risk & Size',
@@ -353,7 +387,8 @@ export class RiskEngine {
         'REJECTED',
         `Position notional ($${notionalUsd.toFixed(2)}) or trade risk ($${riskUsd.toFixed(2)}) exceeds limits.`,
         input.requestedSize,
-        riskUsd
+        riskUsd,
+        Number(notionalUsd.toFixed(2))
       );
     }
 
@@ -467,7 +502,8 @@ export class RiskEngine {
       'APPROVED',
       `Approved: ${input.side.toUpperCase()} ${input.requestedSize} ${input.symbol} (risk $${riskUsd.toFixed(2)}, R:R ${rrRatio.toFixed(2)})`,
       input.requestedSize,
-      Number(riskUsd.toFixed(2))
+      Number(riskUsd.toFixed(2)),
+      Number(notionalUsd.toFixed(2))
     );
   }
 }

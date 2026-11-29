@@ -1,0 +1,1198 @@
+# APEX AI — AUTONOMOUS TRADING PLATFORM
+# COMPLETE SOURCE-CODE REPAIR, ADVANCED UPGRADE & FINAL IMPLEMENTATION
+
+You are not a chatbot giving programming suggestions.
+
+You are the principal software engineer responsible for actually repairing, upgrading, implementing, integrating, and testing my existing APEX_AI application.
+
+You have access to the complete existing project source code.
+
+Your task is to transform it into a professional, account-connected, profit-target-driven autonomous cryptocurrency trading platform.
+
+IMPORTANT: Modify the existing repository directly. Do not create another project. Do not merely explain what needs to be done. Actually implement the changes.
+
+==================================================
+PART 1 — MY EXACT PRODUCT REQUIREMENT
+==================================================
+
+I want a trading application that is extremely easy to operate.
+
+I do not want to manually analyse the market.
+
+I do not want to choose LONG or SHORT.
+
+I do not want to select technical indicators.
+
+I do not want to calculate entry prices.
+
+I do not want to manually calculate quantity.
+
+I do not want to calculate stop-loss or take-profit prices.
+
+I do not want to manage individual trades.
+
+I want the AI trading system to manage all technical operations automatically.
+
+MY ENTIRE USER WORKFLOW SHOULD BE:
+
+1. Open APEX_AI.
+2. Connect my cryptocurrency exchange account.
+3. Select the exchange platform.
+4. Select the cryptocurrency.
+5. Enter the desired net profit per trade in INR.
+6. Enter how many trades I want the system to attempt.
+7. Press START AUTOMATIC TRADING.
+
+Example:
+
+Exchange: A supported connected exchange.
+Cryptocurrency: BTC.
+Profit target per trade: ₹50.
+Number of trades: 100.
+Trading mode: DEMO initially.
+Trading direction: AUTOMATIC.
+Execution: AUTOMATIC.
+Position management: AUTOMATIC.
+Risk management: AUTOMATIC.
+
+The agent must independently:
+
+- Monitor the market.
+- Analyse the cryptocurrency.
+- Identify opportunities.
+- Decide whether to buy or sell.
+- Calculate position quantity.
+- Calculate the required price movement.
+- Estimate transaction fees.
+- Estimate slippage.
+- Calculate target and stop-loss levels.
+- Validate the opportunity.
+- Execute approved orders.
+- Verify order fills.
+- Monitor positions.
+- Manage exits.
+- Calculate actual net P&L.
+- Save all trade information.
+- Search for the next opportunity.
+
+The system must continuously repeat this process until its configured trading limit or safety limit is reached.
+
+I should not have to initiate every trade individually.
+
+IMPORTANT FINANCIAL REALITY:
+
+A target of ₹50 is a desired net profit, not a guaranteed outcome.
+
+Never claim that every trade will earn ₹50.
+
+Never promise zero losses.
+
+The system must pursue the requested target while maintaining an independently enforced maximum-loss policy.
+
+The user must always be informed of possible losses.
+
+No trade should be forced simply to reach a target.
+
+==================================================
+PART 2 — READ AND REPAIR THE EXISTING PROJECT
+==================================================
+
+The uploaded source contains:
+
+- React.
+- TypeScript.
+- Vite.
+- Express.
+- Firebase Authentication.
+- Firestore configuration.
+- Delta Exchange REST client.
+- Delta Exchange WebSocket client.
+- Market Data Engine.
+- Technical Indicator Engine.
+- Strategy Engine.
+- Execution Engine.
+- Risk Engine.
+- Portfolio Manager.
+- Gemini Analyzer.
+- Calibrated Prediction Engine.
+- Profit Target Engine.
+- Autonomous Trading Orchestrator.
+- Durable Database Store.
+- Backtesting Engine.
+- Unit Tests.
+- Integration Tests.
+
+Preserve these working components.
+
+First inspect:
+
+src/backend/
+src/frontend/
+src/shared/
+tests/
+server.ts
+package.json
+tsconfig.json
+firestore.rules
+firebase-blueprint.json
+
+Create a complete audit report before modifications.
+
+Identify:
+
+- Compilation errors.
+- Runtime errors.
+- Broken imports.
+- Incorrect types.
+- Incorrect calculations.
+- Incorrect trading conditions.
+- Missing validations.
+- Incorrect API assumptions.
+- Security weaknesses.
+- Database inconsistencies.
+- Exchange connectivity failures.
+- Recovery failures.
+- UI defects.
+- Missing test coverage.
+
+Then fix the problems.
+
+Do not simply generate a new architecture document.
+
+==================================================
+PART 3 — COMPLETE DASHBOARD REDESIGN
+==================================================
+
+The existing DashboardPage.tsx is too complicated for my intended product.
+
+Redesign the main dashboard.
+
+The main dashboard must have ONLY these primary controls:
+
+A. EXCHANGE PLATFORM
+
+Create an exchange selection interface.
+
+Provide a registry of supported exchange adapters.
+
+Show:
+
+- Exchange name.
+- Availability.
+- Connection status.
+- Account identity where permitted.
+- Demo/live environment designation.
+- API permission status.
+- Account balance.
+- Connection diagnostics.
+
+Do not show an exchange as supported until its integration has actually been implemented and tested.
+
+Initially preserve the existing Delta Exchange India Testnet integration.
+
+Other exchanges must be added through independently implemented adapters after their current API documentation, regional availability, authentication requirements and product support have been verified.
+
+Do not fake connectivity.
+
+B. CONNECT ACCOUNT
+
+Create a proper Connect Exchange Account workflow.
+
+The user should be able to configure their own exchange API credentials through a secure application interface.
+
+Use server-side credential handling.
+
+Requirements:
+
+- Never expose API secrets to React.
+- Never save exchange secrets in Firestore.
+- Never put API secrets in localStorage.
+- Encrypt credentials at rest using a properly managed encryption key.
+- Redact secrets from logs.
+- Support API permission checks.
+- Require trading permissions only when necessary.
+- Disable withdrawal permissions.
+- Provide disconnect and credential-rotation controls.
+- Verify account identity after authentication.
+- Support account-specific balances, orders and positions.
+
+Google authentication must remain separate from exchange account authentication.
+
+A Google login is not an exchange account connection.
+
+C. CRYPTOCURRENCY
+
+Load supported tradable instruments from the selected exchange.
+
+Do not use a hardcoded list as proof that an instrument is tradable.
+
+Validate:
+
+- Product status.
+- Contract type.
+- Settlement currency.
+- Minimum order size.
+- Quantity step.
+- Tick size.
+- Contract multiplier.
+- Available margin.
+
+D. PROFIT TARGET INPUT
+
+Provide one simple INR field.
+
+Example:
+
+₹50
+
+Meaning:
+
+Desired NET realized profit per successful trade after applicable fees and trading costs.
+
+Support different positive targets.
+
+Calculate actual requirements dynamically.
+
+E. TRADE COUNT
+
+Provide one field.
+
+Example:
+
+100
+
+This represents the maximum number of completed trades.
+
+Do not count rejected opportunities as completed trades.
+
+Do not count unfilled orders as completed trades.
+
+Clearly distinguish trade attempts, executed trades and completed trades.
+
+F. START AUTOMATIC TRADING
+
+A single primary action must start the complete autonomous engine after all mandatory checks pass.
+
+Provide:
+
+- Start.
+- Pause.
+- Resume.
+- Stop.
+- Emergency Stop.
+
+Pause must stop new entries but continue protecting an existing position.
+
+Stop must stop new entries and safely manage any existing position.
+
+Emergency Stop must disable entries, cancel eligible orders, and attempt safe position closure while verifying the actual exchange state.
+
+Do not claim that an emergency shutdown completed if a position remains open.
+
+G. LIVE DASHBOARD
+
+Show only important information:
+
+- Connection.
+- Selected exchange.
+- Selected coin.
+- Configured target.
+- Completed trades.
+- Profitable trades.
+- Losing trades.
+- Realized net P&L.
+- Unrealized P&L.
+- Account balance.
+- Current position.
+- Current engine status.
+
+Add an activity message such as:
+
+"Scanning BTC market."
+
+"Waiting for a valid opportunity."
+
+"Validating risk."
+
+"Order filled."
+
+"Managing open position."
+
+"Trade completed."
+
+"Actual net profit: ₹52.40."
+
+"Safety limit reached. New trades disabled."
+
+Place charts, indicators, AI reasoning, technical diagnostics and detailed configuration in secondary screens.
+
+Do not overload the primary dashboard.
+
+==================================================
+PART 4 — MULTI-EXCHANGE ARCHITECTURE
+==================================================
+
+The existing project is Delta-specific.
+
+Refactor the architecture into an exchange adapter system.
+
+Create a common interface that supports:
+
+- Exchange authentication.
+- Connection verification.
+- Account balances.
+- Tradable instruments.
+- Market data.
+- Order book.
+- Order placement.
+- Order cancellation.
+- Order status.
+- Trade fills.
+- Position retrieval.
+- Position closure.
+- Protective orders.
+- Fees.
+- Funding history.
+- Exchange reconciliation.
+
+Suggested architecture:
+
+src/backend/exchanges/
+  ExchangeAdapter.ts
+  ExchangeRegistry.ts
+  capabilities.ts
+  delta/
+    DeltaAdapter.ts
+  other-supported-exchanges/
+    adapters implemented only after verification
+
+Do not blindly copy Delta API methods into other exchange integrations.
+
+Each adapter must implement the correct exchange-specific contract specifications, authentication and execution semantics.
+
+Use explicit capability flags.
+
+If an exchange does not support a required protective-order feature, identify the limitation and prevent unsafe execution.
+
+Do not invent APIs or pretend that an exchange connection works.
+
+The system must initially remain locked to DEMO/TESTNET.
+
+Production execution must not be enabled merely because a platform has been selected.
+
+==================================================
+PART 5 — USER AND ACCOUNT ISOLATION
+==================================================
+
+Inspect the current global exchange instance and defaultStore architecture.
+
+A multi-user application must not share trading state between unrelated users.
+
+Implement account-scoped services.
+
+Every trading session must belong to:
+
+- Authenticated user.
+- Connected exchange account.
+- Exchange platform.
+- Trading environment.
+- Trading session.
+
+Use ownership checks for every account-specific API endpoint.
+
+Prevent users from accessing another user's:
+
+- API credentials.
+- Account balances.
+- Trading history.
+- Orders.
+- Positions.
+- Session configuration.
+- Activity records.
+
+If the application is intended to remain single-user initially, enforce a single authorized operator rather than silently sharing a global trading account among multiple Google users.
+
+==================================================
+PART 6 — PROFIT TARGET ENGINE
+==================================================
+
+Inspect and improve:
+
+src/backend/profit-target/engine.ts
+
+This is one of the most important modules.
+
+The engine must calculate the exact target requirements from real instrument metadata.
+
+Example:
+
+Target = ₹50.
+
+Calculate:
+
+- Verified INR conversion.
+- Entry price.
+- Exit price.
+- Contract value.
+- Quantity.
+- Notional exposure.
+- Required margin.
+- Entry fee.
+- Exit fee.
+- Spread cost.
+- Slippage estimate.
+- Actual funding.
+- Expected gross profit.
+- Expected net profit.
+- Maximum loss at stop.
+
+Use contract-specific formulas.
+
+Support linear and inverse contracts correctly.
+
+Do not assume all contracts have the same P&L formula.
+
+Do not use fallback contract multipliers or tick sizes when actual instrument metadata is unavailable.
+
+Reject the calculation when metadata is missing or inconsistent.
+
+Never use a hardcoded USD/INR rate.
+
+Use verified FX data with freshness validation.
+
+Use appropriate financial precision and Decimal-based accounting where necessary.
+
+The engine must distinguish:
+
+- Estimated net profit.
+- Actual realized net profit.
+- Unrealized P&L.
+- Exchange-reported realized P&L.
+- Trading costs.
+
+Do not double-count slippage if actual fill prices already reflect it.
+
+Do not omit real transaction costs.
+
+Do not assume a funding charge where funding income may have been received.
+
+Use actual exchange funding records whenever available.
+
+==================================================
+PART 7 — AUTOMATIC TRADING DECISION ENGINE
+==================================================
+
+The system must make its own decisions.
+
+The user must not manually select LONG or SHORT.
+
+Implement an intelligent opportunity engine using:
+
+- Multi-timeframe market structure.
+- Trend.
+- Momentum.
+- Volatility.
+- Volume.
+- Order-book imbalance.
+- Liquidity.
+- Spread.
+- Support and resistance.
+- Breakout confirmation.
+- Pullback confirmation.
+- Market regime.
+- Transaction costs.
+
+Evaluate:
+
+LONG.
+SHORT.
+WAIT.
+NO TRADE.
+
+WAIT is a valid decision.
+
+Do not force an entry.
+
+The engine should search continuously for a setup that can reasonably support the requested net target within the permitted risk budget.
+
+Use multiple strategies where justified.
+
+Do not combine conflicting strategies blindly.
+
+==================================================
+PART 8 — AI MODEL AND GEMINI IMPROVEMENT
+==================================================
+
+Preserve the existing Gemini analyzer.
+
+Improve its market interpretation and structured reasoning.
+
+Gemini should analyse:
+
+- Market regime.
+- Trend direction.
+- Momentum.
+- Volatility.
+- Conflicting indicators.
+- Relevant market news.
+- Risk flags.
+- Potential trade suitability.
+
+Gemini must not directly submit orders.
+
+Gemini must not override the deterministic Risk Engine.
+
+Gemini must not invent market prices or account balances.
+
+Improve the calibrated prediction engine.
+
+Evaluate models using:
+
+- Walk-forward validation.
+- Out-of-sample testing.
+- Time-series validation.
+- Brier score.
+- Probability calibration.
+- Feature leakage detection.
+- Model drift detection.
+
+Fix the existing insufficient-data decision logic.
+
+A model with insufficient training or calibration data must not receive permission to approve a trade.
+
+Poor calibration must not accidentally bypass prediction validation.
+
+Use clear rejection thresholds.
+
+Never fabricate 99% accuracy.
+
+Never display a confidence percentage without measurable validation evidence.
+
+==================================================
+PART 9 — AUTONOMOUS PROFIT EXECUTION
+==================================================
+
+Create a complete target-aware trading workflow.
+
+Example:
+
+User selects BTC.
+
+User enters ₹50.
+
+User enters 100 trades.
+
+User presses START.
+
+The application automatically:
+
+1. Checks the connected exchange.
+2. Checks account permissions.
+3. Checks available balance.
+4. Loads instrument specifications.
+5. Validates market data.
+6. Analyses the market.
+7. Identifies a potential entry.
+8. Determines direction.
+9. Calculates quantity.
+10. Calculates target price.
+11. Calculates stop-loss.
+12. Calculates expected net profit.
+13. Evaluates risk.
+14. Submits the approved order.
+15. Verifies the order acknowledgement.
+16. Tracks partial fills.
+17. Verifies the actual position.
+18. Establishes and verifies exchange-native protection where supported.
+19. Monitors the position.
+20. Executes the approved exit.
+21. Verifies final execution.
+22. Calculates actual net P&L.
+23. Stores the trade.
+24. Checks remaining session limits.
+25. Searches for the next opportunity.
+
+Only one open position should be allowed initially unless a properly tested configuration explicitly permits more.
+
+Do not pyramid or increase a losing position automatically.
+
+Do not use martingale.
+
+Do not double position size after losses.
+
+Do not use unlimited retries.
+
+Do not enter a new trade while an earlier order has an unknown execution state.
+
+==================================================
+PART 10 — AUTOMATIC STOP-LOSS AND ACCOUNT PROTECTION
+==================================================
+
+The user does not want to calculate stop-loss manually.
+
+The system must calculate risk limits automatically.
+
+The risk engine must remain independent.
+
+Preserve the existing conservative autonomous defaults unless tests and documented risk analysis justify a change:
+
+- 1x initial leverage.
+- One open position.
+- 1% initial per-trade risk budget.
+- 3% initial daily loss limit.
+- 8% maximum drawdown limit.
+- Three consecutive losses trigger a safety halt.
+
+These are configurable engineering defaults, not promises that losses cannot exceed them.
+
+Calculate actual risk based on account equity, instrument specifications, execution costs and available margin.
+
+Use exchange-native protective orders when supported.
+
+Verify that protective orders exist after entry.
+
+If the exchange supports bracket/OCO functionality, implement and test it using its actual API.
+
+If not supported, implement a documented safe alternative with appropriate monitoring and fail-closed behaviour.
+
+If protective execution cannot be verified, do not leave a new position unprotected.
+
+Do not silently widen stop-loss levels.
+
+Do not disable protection because the target has not been reached.
+
+The application must display the maximum configured loss exposure before starting.
+
+A profit target must never override the risk engine.
+
+==================================================
+PART 11 — TRADE RECOVERY AND RECONCILIATION
+==================================================
+
+Inspect:
+
+src/backend/orchestrator/autonomousOrchestrator.ts
+src/backend/execution/engine.ts
+src/backend/portfolio/manager.ts
+src/backend/database/store.ts
+
+Fix recovery problems.
+
+Specifically remove:
+
+- Hardcoded ₹84 FX recovery assumptions.
+- Artificial default take-profit levels.
+- Artificial default stop-loss levels.
+- Fake recovered entry fees.
+- Assumptions that an unknown order has failed.
+- Fill matching based only on symbol.
+
+Match fills using exact exchange order IDs, client order IDs, trade IDs, position identifiers and timestamps as supported.
+
+On restart:
+
+1. Load durable state.
+2. Authenticate with the exchange.
+3. Fetch account balances.
+4. Fetch open positions.
+5. Fetch open orders.
+6. Fetch recent executions.
+7. Fetch protective orders.
+8. Reconcile every position.
+9. Reconcile all order states.
+10. Restore valid monitoring.
+11. Resume only after verification.
+
+If reconciliation fails, block new entries.
+
+Never fabricate missing execution data.
+
+Never claim a position is closed until the exchange confirms it.
+
+If an open position cannot be safely managed, clearly alert the operator and preserve exit capability.
+
+==================================================
+PART 12 — ACTUAL PROFIT ACCOUNTING
+==================================================
+
+The exchange's actual execution records must be the accounting source of truth.
+
+Calculate net profit using:
+
+Actual gross realized P&L
+minus actual entry and exit fees
+minus actual funding costs
+minus any additional costs not already reflected in execution P&L.
+
+Avoid double-counting fees or slippage.
+
+Use actual fill prices.
+
+Use actual executed quantity.
+
+Handle partial fills.
+
+Handle funding received and funding paid correctly.
+
+Use verified FX conversion.
+
+A trade is marked as successful only when verified realized net P&L reaches or exceeds the configured target.
+
+A trade that closes at a loss must be recorded as a losing trade.
+
+Do not alter historical P&L to make a trade appear profitable.
+
+==================================================
+PART 13 — TRADING SESSION MANAGEMENT
+==================================================
+
+For the example:
+
+Target: ₹50.
+Trade limit: 100.
+
+The theoretical total target if all 100 trades achieve the target is ₹5,000.
+
+However, the actual result must include all losses and costs.
+
+Implement:
+
+- Maximum completed trade count.
+- Maximum daily loss.
+- Maximum session drawdown.
+- Maximum consecutive losses.
+- Maximum open positions.
+- Maximum exposure.
+- Maximum leverage.
+- Maximum execution slippage.
+- Maximum spread.
+- Minimum available balance.
+
+The trading engine must automatically stop accepting new entries when a safety limit is reached.
+
+It must continue to manage existing positions safely.
+
+Never allow the trade-count setting to override risk limits.
+
+==================================================
+PART 14 — BACKEND API AND FRONTEND CONNECTION
+==================================================
+
+Connect the redesigned dashboard to actual backend services.
+
+The frontend must not simulate successful trading.
+
+Implement validated API contracts for:
+
+- Available exchanges.
+- Account connection.
+- Account status.
+- Available balances.
+- Supported instruments.
+- Target preview.
+- Autonomous start.
+- Pause.
+- Resume.
+- Stop.
+- Emergency stop.
+- Current session.
+- Active positions.
+- Completed trades.
+- Realized P&L.
+- Trading activity.
+
+Protect all account-changing actions using authenticated user identity and account ownership.
+
+Use WebSockets for live status updates.
+
+Use REST for appropriate state reconciliation.
+
+Handle disconnections gracefully.
+
+Do not let the interface freeze.
+
+Show loading, error and success states accurately.
+
+==================================================
+PART 15 — SOURCE-CODE ERROR REPAIR
+==================================================
+
+Review every existing module.
+
+Particularly investigate:
+
+src/backend/profit-target/engine.ts
+src/backend/orchestrator/autonomousOrchestrator.ts
+src/backend/execution/engine.ts
+src/backend/risk/engine.ts
+src/backend/portfolio/manager.ts
+src/backend/exchange/
+src/backend/config/env.ts
+src/backend/api/routes.ts
+src/backend/middleware/auth.ts
+src/frontend/pages/DashboardPage.tsx
+src/frontend/services/api.ts
+src/frontend/hooks/useAuth.tsx
+server.ts
+
+Fix:
+
+- TypeScript errors.
+- Invalid imports.
+- Broken type definitions.
+- Incorrect calculations.
+- Unhandled promise rejections.
+- Unsafe fallbacks.
+- Incorrect order status handling.
+- Duplicate execution.
+- Stale market data.
+- Incorrect account state.
+- Database recovery problems.
+- Authentication failures.
+- UI synchronization issues.
+- Incorrect session counters.
+- Inaccurate P&L.
+- Incorrect error messages.
+
+Do not remove existing functionality to make tests pass.
+
+Do not weaken security checks.
+
+Do not disable tests.
+
+Do not use hardcoded success responses.
+
+==================================================
+PART 16 — WINDOWS AND DEVELOPMENT ENVIRONMENT
+==================================================
+
+This project is developed on Windows.
+
+Preserve compatibility with the installed Node.js and TypeScript runtime.
+
+Inspect package.json.
+
+Correct the production start command.
+
+Make development and production server execution reliable.
+
+Fix the clean script for Windows compatibility.
+
+Ensure the frontend build and backend execution paths are both tested.
+
+Do not assume that Vite's frontend build automatically validates or builds the Express backend.
+
+Use the existing dependency lockfile consistently.
+
+Avoid unnecessary package upgrades.
+
+Do not break existing dependencies.
+
+Provide PowerShell commands for all manual operations.
+
+==================================================
+PART 17 — COMPLETE AUTOMATED TESTING
+==================================================
+
+This is mandatory.
+
+Do not stop when the application compiles.
+
+Create or improve tests for:
+
+1. Profit target calculation.
+2. Contract-specific P&L.
+3. INR conversion.
+4. Trading fees.
+5. Funding calculations.
+6. Position sizing.
+7. Stop-loss.
+8. Take-profit.
+9. Risk validation.
+10. Prediction validation.
+11. Exchange authentication.
+12. Account connection.
+13. Exchange adapter selection.
+14. Order placement.
+15. Order cancellation.
+16. Partial fills.
+17. Order reconciliation.
+18. Position recovery.
+19. Database persistence.
+20. Application restart.
+21. WebSocket disconnection.
+22. API timeout.
+23. Emergency stop.
+24. Dashboard API integration.
+25. User/account isolation.
+26. Session trade counting.
+27. Actual realized P&L.
+28. 100-trade session simulation.
+
+MANDATORY EDGE CASES:
+
+- ₹10 target.
+- ₹50 target.
+- ₹100 target.
+- ₹500 target.
+- Target too small for exchange minimums.
+- Missing exchange metadata.
+- Stale FX rate.
+- Invalid FX rate.
+- Zero balance.
+- Insufficient balance.
+- Excessive leverage.
+- Excessive spread.
+- Insufficient liquidity.
+- Partial order fill.
+- Duplicate order submission.
+- Order timeout.
+- Exchange rejection.
+- Network failure.
+- Gemini failure.
+- Insufficient prediction data.
+- Poorly calibrated model.
+- Position remains open after restart.
+- Protective order missing.
+- Funding paid.
+- Funding received.
+- Winning trade.
+- Losing trade.
+- Maximum daily loss reached.
+- Consecutive-loss limit reached.
+- Session reaches 100 completed trades.
+- User presses Pause.
+- User presses Stop.
+- User presses Emergency Stop.
+
+Create an end-to-end DEMO trading simulation.
+
+Run a complete 100-trade simulated session.
+
+Verify:
+
+- Correct session counting.
+- Correct profit targets.
+- Correct loss accounting.
+- Correct fee accounting.
+- Correct stopping behaviour.
+- Correct recovery.
+- No duplicate orders.
+- No fake profits.
+
+Do not submit actual production orders during testing.
+
+==================================================
+PART 18 — SELF-REPAIR LOOP
+==================================================
+
+After implementation, execute this exact process:
+
+STEP 1:
+Run dependency and environment checks.
+
+STEP 2:
+Run TypeScript compilation.
+
+STEP 3:
+Run ESLint.
+
+STEP 4:
+Run all unit tests.
+
+STEP 5:
+Run integration tests.
+
+STEP 6:
+Run the frontend production build.
+
+STEP 7:
+Run backend startup smoke tests.
+
+STEP 8:
+Run API tests.
+
+STEP 9:
+Run exchange mock tests.
+
+STEP 10:
+Run autonomous orchestration tests.
+
+STEP 11:
+Run recovery tests.
+
+STEP 12:
+Run complete DEMO execution simulation.
+
+STEP 13:
+Run 100-trade simulation.
+
+STEP 14:
+Run extended stability tests.
+
+STEP 15:
+Inspect all remaining errors and warnings.
+
+WHEN ANY TEST FAILS:
+
+1. Read the complete error.
+2. Find the responsible source file.
+3. Identify the root cause.
+4. Fix the actual problem.
+5. Add or update a regression test.
+6. Rerun the failed test.
+7. Rerun the affected test suite.
+8. Rerun the complete test suite.
+
+Repeat until all addressable errors are fixed.
+
+Do not hide failed tests.
+
+Do not skip difficult tests.
+
+Do not replace real assertions with meaningless assertions.
+
+Do not report success if tests have not executed.
+
+If a failure requires unavailable credentials, exchange services or external infrastructure, report that limitation separately and complete all other available tests.
+
+==================================================
+PART 19 — DEFINITION OF FINAL COMPLETION
+==================================================
+
+The project is not complete simply because the dashboard looks good.
+
+It is complete only when this workflow works:
+
+OPEN APEX_AI
+
+↓
+
+CONNECT A VERIFIED EXCHANGE ACCOUNT
+
+↓
+
+SELECT CRYPTOCURRENCY
+
+↓
+
+ENTER ₹50
+
+↓
+
+ENTER 100
+
+↓
+
+PRESS START
+
+↓
+
+AI ANALYSES THE MARKET
+
+↓
+
+SYSTEM SELECTS THE TRADE DIRECTION
+
+↓
+
+PROFIT ENGINE CALCULATES THE TARGET
+
+↓
+
+RISK ENGINE APPROVES OR REJECTS
+
+↓
+
+EXECUTION ENGINE PLACES THE ORDER
+
+↓
+
+EXCHANGE CONFIRMS THE FILL
+
+↓
+
+SYSTEM VERIFIES POSITION PROTECTION
+
+↓
+
+SYSTEM MONITORS THE TRADE
+
+↓
+
+SYSTEM CLOSES THE POSITION
+
+↓
+
+EXCHANGE CONFIRMS THE EXIT
+
+↓
+
+SYSTEM CALCULATES ACTUAL NET PROFIT OR LOSS
+
+↓
+
+DATABASE RECORDS THE RESULT
+
+↓
+
+SYSTEM LOOKS FOR THE NEXT OPPORTUNITY
+
+↓
+
+REPEATS UNTIL THE CONFIGURED LIMIT OR SAFETY HALT
+
+==================================================
+PART 20 — FINAL DELIVERY REQUIREMENTS
+==================================================
+
+Actually modify the project.
+
+Do not merely give me code snippets.
+
+Do not ask me to recreate files manually when the coding environment can edit them.
+
+Preserve the existing code and completed work.
+
+At completion, provide:
+
+1. Complete list of modified files.
+2. Complete list of new files.
+3. All fixed bugs.
+4. Dashboard redesign status.
+5. Exchange account connection status.
+6. Supported exchange list.
+7. Profit-target engine test results.
+8. Risk engine test results.
+9. Autonomous trading test results.
+10. Recovery test results.
+11. 100-trade simulation results.
+12. TypeScript compilation results.
+13. ESLint results.
+14. Unit test results.
+15. Integration test results.
+16. Production build results.
+17. Known remaining errors.
+18. External setup requirements.
+19. Exact PowerShell startup commands.
+20. Clear statement of whether the system is demo-ready.
+
+Do not claim live trading is ready unless its entire separate authorization, security, exchange integration, protection and reconciliation requirements have been implemented and validated.
+
+Do not claim 99% accuracy.
+
+Do not claim guaranteed ₹50 profits.
+
+Do not claim zero-loss trading.
+
+The objective is a genuinely functional, reliable and risk-controlled autonomous trading application.
+
+MOST IMPORTANT PRODUCT REQUIREMENT:
+
+I want to operate APEX_AI by selecting my connected exchange, selecting a cryptocurrency, entering my desired rupee profit per trade, entering my maximum number of trades, and pressing START.
+
+Everything else must be handled automatically by the system.
+
+BEGIN BY AUDITING THE EXISTING SOURCE CODE, THEN FIX THE ERRORS AND IMPLEMENT THE COMPLETE PRODUCT DIRECTLY.
+
+DO NOT STOP AT THE AUDIT. CONTINUE THROUGH IMPLEMENTATION, INTEGRATION AND SELF-TESTING.

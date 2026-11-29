@@ -170,6 +170,13 @@ export interface FeatureVector {
   macdState: 'bullish_cross' | 'bearish_cross' | 'bullish_momentum' | 'bearish_momentum' | 'neutral';
   marketRegime: MarketRegime;
   orderBookImbalance: number | null;
+  momentumAcceleration?: number;
+  volatilityExpansionRatio?: number;
+  rangeCompressionRatio?: number;
+  bollingerWidthPct?: number;
+  swingStructureBias?: number; // -1 bearish LH/LL, 0 neutral, +1 bullish HH/HL
+  orderBookTop3Concentration?: number | null;
+  tradeAggressionImbalance?: number | null;
 }
 
 export interface AiMarketAnalysis {
@@ -258,6 +265,7 @@ export interface BacktestTradeRecord {
   netPnl: number;
   exitReason: 'stop_loss' | 'take_profit' | 'signal_exit' | 'end_of_window';
   holdingSeconds: number;
+  regime?: string;
 }
 
 export interface BacktestMetrics {
@@ -272,6 +280,17 @@ export interface BacktestMetrics {
   averageLoss: number;
   sharpeRatio: number;
   sortinoRatio: number;
+  calmarRatio?: number;
+  targetAchievementRatePct?: number;
+  stopLossFrequencyPct?: number;
+  winRateCi95Pct?: [number, number];
+  regimeBreakdown?: Array<{
+    regime: string;
+    trades: number;
+    wins: number;
+    winRatePct: number;
+    netProfit: number;
+  }>;
   tradeCount: number;
   averageHoldingSeconds: number;
   expectancy: number;
@@ -288,6 +307,9 @@ export interface BacktestRunResult {
   feeRateBps: number;
   slippageBps: number;
   fundingRatePer8hBps: number;
+  executionDelayBars?: number;
+  partialFillAssumptionRatio?: number;
+  assumptionNote?: string;
   trainRatio: number;
   validationRatio: number;
   inSampleMetrics: BacktestMetrics;
@@ -335,6 +357,7 @@ export interface RiskEvaluationResult {
   reason: string;
   calculatedQuantity: number;
   calculatedRiskUsd: number;
+  computedNotionalUsd?: number;
   steps: RiskCheckStep[];
   timestamp: string;
 }
@@ -537,6 +560,8 @@ export interface ProfitTargetPlan {
   requiredMarginUsd: number;
   leverage: number;
   estimatedGrossProfitUsd: number;
+  estimatedEntryFeeUsd?: number;
+  estimatedExitFeeUsd?: number;
   estimatedFeesUsd: number;
   estimatedSlippageUsd: number;
   estimatedFundingUsd: number;
@@ -545,25 +570,126 @@ export interface ProfitTargetPlan {
   estimatedNetProfitInr: number;
   maxLossAtStopUsd: number;
   maxLossAtStopInr: number;
+  isInverseContract?: boolean;
   riskRewardRatio: number;
   warnings: string[];
   calculatedAt: string;
 }
 
 export type DetailedMarketRegime =
+  | 'strong_bullish_trend'
+  | 'weak_bullish_trend'
+  | 'strong_bearish_trend'
+  | 'weak_bearish_trend'
   | 'trending_up'
   | 'trending_down'
   | 'sideways'
   | 'breakout'
   | 'failed_breakout'
+  | 'reversal'
   | 'high_volatility'
   | 'low_liquidity'
-  | 'abnormal_spread';
+  | 'abnormal_spread'
+  | 'uncertain';
+
+export type SwingStructurePattern =
+  | 'HH_HL'
+  | 'LH_LL'
+  | 'CONSOLIDATION'
+  | 'REVERSAL_TOP'
+  | 'REVERSAL_BOTTOM'
+  | 'MIXED';
+
+export interface PriceActionAnalysis {
+  swingPattern: SwingStructurePattern;
+  structureBias: 'bullish' | 'bearish' | 'neutral';
+  recentSwingHigh: number | null;
+  recentSwingLow: number | null;
+  breakoutState: 'upside_breakout' | 'downside_breakout' | 'failed_upside' | 'failed_downside' | 'inside_range';
+  pullbackState: 'bullish_pullback' | 'bearish_pullback' | 'extended' | 'none';
+  compressionRatio: number; // < 0.7 indicates range compression
+  momentumAcceleration: number; // positive = accelerating, negative = exhausting
+  exhaustionWarning: boolean;
+  volatilityState: 'contracting' | 'normal' | 'expanding' | 'spike';
+}
+
+export interface MicrostructureAnalysis {
+  spreadPct: number | null;
+  liquidityUsd: number | null;
+  top3LiquidityUsd: number | null;
+  top3ConcentrationRatio: number | null;
+  liquidityChangePct: number | null;
+  suddenLiquidityWithdrawal: boolean;
+  estimatedSlippage1kBps: number | null;
+  tradeAggressionImbalance: number | null; // -1 (aggressive sells) to +1 (aggressive buys)
+  abnormalSpread: boolean;
+}
+
+export interface OpportunityScoreReport {
+  symbol: string;
+  decision: 'LONG' | 'SHORT' | 'WAIT' | 'NO_TRADE';
+  rawDirection: 'BUY' | 'SELL' | 'HOLD';
+  opportunityScore: number; // 0-100 cost-adjusted edge score
+  expectedNetRewardUsd: number;
+  expectedNetRewardInr: number;
+  expectedGrossMoveUsd: number;
+  estimatedCostDragUsd: number;
+  expectedMfePct: number;
+  expectedMaePct: number;
+  calibratedLongProb: number;
+  calibratedShortProb: number;
+  noTradeProb: number;
+  regimeSuitability: number; // 0-1
+  liquidityScore: number; // 0-1
+  recommendedOrderType: 'market_order' | 'limit_order';
+  recommendedEntryPrice: number | null;
+  signalGeneratedAt: string;
+  signalTtlMs: number;
+  signalExpiresAt: string;
+  reason: string;
+}
+
+export interface LatencyStageMetric {
+  stage: string;
+  count: number;
+  avgMs: number;
+  p50Ms: number;
+  p95Ms: number;
+  maxMs: number;
+  lastMs: number;
+}
+
+export interface ExecutionQualityRecord {
+  id: string;
+  clientOrderId: string;
+  symbol: string;
+  side: 'buy' | 'sell';
+  orderType: 'market_order' | 'limit_order';
+  purpose: 'entry' | 'exit';
+  expectedPrice: number;
+  actualFillPrice: number;
+  requestedSize: number;
+  filledSize: number;
+  fillRatio: number;
+  spreadAtSignalPct: number | null;
+  slippageBps: number;
+  implementationShortfallBps: number;
+  feesPaidUsd: number;
+  signalToSubmitMs: number;
+  submitToAckMs: number;
+  ackToFillMs: number;
+  totalExecutionMs: number;
+  status: OrderStatus;
+  cancelledOnTimeout: boolean;
+  staleRejected: boolean;
+  timestamp: string;
+}
 
 export interface MarketAnalysisReport {
   symbol: string;
   timestamp: string;
   decision: 'BUY' | 'SELL' | 'WAIT' | 'NO_TRADE';
+  v2Decision?: 'LONG' | 'SHORT' | 'WAIT' | 'NO_TRADE';
   regime: DetailedMarketRegime;
   regimeConfidence: number;
   waitingReason: string;
@@ -575,12 +701,16 @@ export interface MarketAnalysisReport {
   signalStrength: number;
   timeframeAlignment: Array<{
     timeframe: Timeframe;
+    role?: 'execution_timing' | 'setup_detection' | 'macro_context';
     trend: 'bullish' | 'bearish' | 'neutral';
     rsi14: number | null;
     adx14: number | null;
     atrPct: number | null;
     vwapRelation: 'above' | 'below' | 'near' | 'unknown';
   }>;
+  priceAction?: PriceActionAnalysis;
+  microstructure?: MicrostructureAnalysis;
+  opportunity?: OpportunityScoreReport;
   spreadPct: number | null;
   liquidityUsd: number | null;
   dataFresh: boolean;
@@ -594,44 +724,113 @@ export interface CalibrationBin {
   count: number;
 }
 
+export interface CalibrationEvaluationMetrics {
+  sampleCount: number;
+  accuracy: number;
+  balancedAccuracy: number;
+  precision: number;
+  recall: number;
+  brierScore: number;
+  logLoss: number;
+  ece: number;
+  rocAuc: number;
+  prAuc: number;
+  accuracyCi95: [number, number];
+  calibrationMethod: 'raw' | 'platt' | 'isotonic';
+}
+
 export interface CalibratedPredictionResult {
   symbol: string;
   timeframe: Timeframe;
   modelId: string;
   modelVersion: string;
+  modelFamily?: 'logistic_regression' | 'boosted_stump_ensemble';
+  calibrationMethod?: 'raw' | 'platt' | 'isotonic';
   side: 'buy' | 'sell';
   rawScore: number;
   calibratedProbability: number;
   tpBeforeSlProbability: number;
+  longProbability?: number;
+  shortProbability?: number;
+  noTradeProbability?: number;
   expectedMovePct: number;
+  expectedMfePct?: number;
+  expectedMaePct?: number;
+  expectedVolatilityPct?: number;
   expectedHoldingMinutes: number;
   estimatedNetRiskReward: number;
   brierScore: number;
+  ece?: number;
+  rocAuc?: number;
+  confidenceInterval95?: [number, number];
   trainingSampleCount: number;
   leakageCheckPassed: boolean;
   insufficientData: boolean;
+  driftWarning?: boolean;
+  approved: boolean;
+  rejectionReason?: string;
   note: string;
   evaluatedAt: string;
+}
+
+export interface ModelCandidateBenchmark {
+  family: 'logistic_regression' | 'boosted_stump_ensemble';
+  calibrationMethod: 'raw' | 'platt' | 'isotonic';
+  longMetrics: CalibrationEvaluationMetrics;
+  shortMetrics: CalibrationEvaluationMetrics;
+  noTradeBrier: number;
+  compositeOosScore: number;
+  trainTimeMs: number;
 }
 
 export interface ModelRegistryEntry {
   id: string;
   symbol: string;
   timeframe: Timeframe;
-  algorithm: 'walk_forward_logistic_calibrated';
+  algorithm: 'walk_forward_logistic_calibrated' | 'walk_forward_v2_champion';
+  modelFamily?: 'logistic_regression' | 'boosted_stump_ensemble';
+  calibrationMethod?: 'raw' | 'platt' | 'isotonic';
   version: string;
   trainedAt: string;
+  trainStartTs?: number;
+  trainEndTs?: number;
   sampleCount: number;
   walkForwardFolds: number;
   outOfSampleAccuracy: number;
   brierScore: number;
   logLoss: number;
+  ece?: number;
+  balancedAccuracy?: number;
+  rocAuc?: number;
+  prAuc?: number;
+  accuracyCi95?: [number, number];
   leakageCheckPassed: boolean;
   calibrationBins: CalibrationBin[];
+  shortCalibrationBins?: CalibrationBin[];
+  shortOutOfSampleAccuracy?: number;
+  shortBrierScore?: number;
+  shortEce?: number;
+  shortRocAuc?: number;
+  noTradeBrierScore?: number;
   featureNames: string[];
   weights: number[];
   bias: number;
+  shortWeights?: number[];
+  shortBias?: number;
+  noTradeWeights?: number[];
+  noTradeBias?: number;
+  plattLong?: { a: number; b: number };
+  plattShort?: { a: number; b: number };
+  plattNoTrade?: { a: number; b: number };
+  isotonicLong?: Array<{ xMax: number; y: number }>;
+  isotonicShort?: Array<{ xMax: number; y: number }>;
+  boostedLongJson?: string;
+  boostedShortJson?: string;
+  boostedNoTradeJson?: string;
+  candidateBenchmarks?: ModelCandidateBenchmark[];
   driftWarning: boolean;
+  promotionStatus?: 'champion' | 'challenger_rejected' | 'shadow_testing';
+  promotionReason?: string;
 }
 
 export type AutonomousState =
@@ -653,6 +852,8 @@ export type AutonomousState =
 export interface ClosedTradeRecord {
   id: string;
   sessionId: string;
+  exchangeId?: string;
+  accountId?: string;
   symbol: string;
   side: 'long' | 'short';
   quantity: number;
@@ -662,6 +863,8 @@ export interface ClosedTradeRecord {
   exitPrice: number;
   predictedProfitInr: number | null;
   expectedProfitInr: number;
+  targetNetProfitInr?: number;
+  targetMet?: boolean;
   realizedGrossPnlUsd: number;
   feesPaidUsd: number;
   slippagePaidUsd: number;
@@ -669,12 +872,87 @@ export interface ClosedTradeRecord {
   realizedNetPnlUsd: number;
   realizedNetPnlInr: number;
   fxRateUsdToInr: number;
-  exitReason: 'take_profit' | 'stop_loss' | 'signal_exit' | 'manual_stop' | 'emergency_stop' | 'reconciled_close';
+  exitReason:
+    | 'take_profit'
+    | 'stop_loss'
+    | 'trailing_stop'
+    | 'signal_exit'
+    | 'time_exit'
+    | 'volatility_exit'
+    | 'manual_stop'
+    | 'emergency_stop'
+    | 'reconciled_close';
   strategyId?: string;
+  regimeAtEntry?: DetailedMarketRegime;
+  modelVersionAtEntry?: string;
+  calibratedProbAtEntry?: number;
+  implementationShortfallBps?: number;
+  orderTypeUsed?: 'market_order' | 'limit_order';
   openedAt: string;
   closedAt: string;
   durationSeconds: number;
   verifiedByExchange: boolean;
+}
+
+export interface TradeResearchAttribution {
+  tradeId: string;
+  symbol: string;
+  outcomeCategory:
+    | 'target_met_win'
+    | 'partial_win'
+    | 'stop_loss_adverse'
+    | 'false_breakout'
+    | 'high_slippage_drag'
+    | 'regime_mismatch'
+    | 'time_decay_exit';
+  strategyId: string;
+  regimeAtEntry: DetailedMarketRegime | 'unknown';
+  predictedProb: number | null;
+  actualWin: boolean;
+  brierError: number | null;
+  netPnlInr: number;
+  costDragPct: number;
+  note: string;
+  recordedAt: string;
+}
+
+export interface PerformanceAnalyticsSummary {
+  sampleSize: number;
+  realizedNetPnlUsd: number;
+  realizedNetPnlInr: number;
+  realizedGrossPnlUsd: number;
+  totalFeesUsd: number;
+  totalFundingUsd: number;
+  totalSlippageUsd: number;
+  winRatePct: number;
+  winRateCi95Pct: [number, number];
+  profitFactor: number;
+  maxDrawdownPct: number;
+  targetAchievementRatePct: number;
+  avgSlippageBps: number;
+  avgImplementationShortfallBps: number;
+  avgHoldingSeconds: number;
+  predictionBrierMean: number | null;
+  predictionCalibrationGapPct: number | null;
+  byRegime: Array<{
+    regime: string;
+    trades: number;
+    wins: number;
+    winRatePct: number;
+    netPnlInr: number;
+  }>;
+  byStrategy: Array<{
+    strategyId: string;
+    trades: number;
+    wins: number;
+    winRatePct: number;
+    netPnlInr: number;
+    expectancyInr: number;
+  }>;
+  failureDistribution: Array<{ category: string; count: number; pct: number; totalImpactInr: number }>;
+  latencies: LatencyStageMetric[];
+  recentExecutionQuality: ExecutionQualityRecord[];
+  championModels: ModelRegistryEntry[];
 }
 
 export interface AutonomousActivityEvent {
@@ -696,8 +974,11 @@ export interface ActiveAutonomousTradeTracker {
   entryOrderId: string;
   entryClientOrderId: string;
   entryPrice: number;
+  initialStopLossPrice?: number;
   stopLossPrice: number;
   takeProfitPrice: number;
+  highestFavorablePrice?: number;
+  trailingActivated?: boolean;
   slOrderId?: string;
   tpOrderId?: string;
   expectedNetProfitUsd: number;
@@ -706,11 +987,21 @@ export interface ActiveAutonomousTradeTracker {
   fxRateUsdToInr: number;
   entryFeesUsd: number;
   strategyId?: string;
+  regimeAtEntry?: DetailedMarketRegime;
+  modelVersionAtEntry?: string;
+  calibratedProbAtEntry?: number;
+  implementationShortfallBps?: number;
+  orderTypeUsed?: 'market_order' | 'limit_order';
+  maxHoldMinutes?: number;
   openedAt: string;
   verifiedOpen: boolean;
+  protectionMode?: 'exchange_bracket' | 'server_supervised_reduce_only';
+  recoveredFromExchange?: boolean;
 }
 
 export interface AutonomousSessionConfig {
+  exchangeId?: string;
+  accountId?: string;
   symbol: string;
   targetNetProfitInr: number;
   maxTrades: number;
@@ -720,6 +1011,9 @@ export interface AutonomousSessionConfig {
 
 export interface AutonomousSessionState {
   sessionId: string | null;
+  ownerUid?: string | null;
+  exchangeId?: string;
+  accountId?: string | null;
   state: AutonomousState;
   config: AutonomousSessionConfig;
   tradingMode: 'DEMO';
@@ -733,6 +1027,7 @@ export interface AutonomousSessionState {
   peakEquityUsd: number | null;
   completedTradesCount: number;
   winningTradesCount: number;
+  targetMetTradesCount?: number;
   losingTradesCount: number;
   rejectedAttemptsCount: number;
   consecutiveLosses: number;
@@ -741,11 +1036,102 @@ export interface AutonomousSessionState {
   realizedNetPnlInr: number;
   totalFeesPaidUsd: number;
   maxDrawdownPct: number;
+  isPauseSupervisingPosition?: boolean;
+  emergencyFlattenIncomplete?: boolean;
+  remainingOpenPositionsCount?: number;
   activeTrade: ActiveAutonomousTradeTracker | null;
   lastSuccessfulTrade: ClosedTradeRecord | null;
   lastRejectedAttempt: { reason: string; timestamp: string } | null;
   lastAnalysis: MarketAnalysisReport | null;
   lastPrediction: CalibratedPredictionResult | null;
   lastTargetPlan: ProfitTargetPlan | null;
+  lastOpportunity?: OpportunityScoreReport | null;
 }
+
+export interface ExchangeCapabilities {
+  supportsDemo: boolean;
+  supportsLive: false;
+  supportsSpot: boolean;
+  supportsMarginFutures: boolean;
+  supportsPerpetuals: boolean;
+  supportsInverseContracts: boolean;
+  supportsLinearContracts: boolean;
+  supportsPublicWs: boolean;
+  supportsClientOrderId: boolean;
+  supportsReduceOnlyExit: boolean;
+  supportsExchangeNativeBrackets: boolean;
+  supportsLeverageConfig: boolean;
+  supportsAccountIdentity: boolean;
+  supportsPermissionInspection: boolean;
+  supportsWithdrawalPermissionCheck: boolean;
+}
+
+export interface ExchangeRegistryItem {
+  id: string;
+  name: string;
+  shortName: string;
+  environment: string;
+  tradingMode: 'DEMO';
+  restBaseUrl: string;
+  wsUrl: string;
+  verifiedAdapter: boolean;
+  status: 'available';
+  description: string;
+  securityGuidance: string;
+  capabilities: ExchangeCapabilities;
+}
+
+export interface ExchangePermissionReport {
+  canReadAccount: boolean;
+  canTradeDemo: boolean;
+  withdrawalCheckSupported: boolean;
+  withdrawalWarning: string;
+  ipWhitelistRequired: boolean;
+  verifiedAt: string;
+}
+
+export interface ConnectedExchangeAccountSummary {
+  accountId: string;
+  ownerUid: string;
+  exchangeId: string;
+  exchangeName: string;
+  label: string;
+  maskedApiKey: string;
+  environment: string;
+  tradingMode: 'DEMO';
+  source: 'user_vault' | 'server_env';
+  verified: boolean;
+  status: 'connected_verified' | 'auth_failed' | 'unverified' | 'environment_blocked';
+  statusMessage: string;
+  outboundIp: string | null;
+  accountIdentity: DeltaAccountIdentity | null;
+  permissions: ExchangePermissionReport | null;
+  availableBalanceUsd: number | null;
+  totalEquityUsd: number | null;
+  lastVerifiedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ValidatedExchangeInstrument {
+  exchangeId: string;
+  symbol: string;
+  productId: number;
+  description: string;
+  contractType: string;
+  settlingAsset: string;
+  quotingAsset: string;
+  underlyingAsset: string;
+  tickSize: number;
+  contractValue: number;
+  makerFeeRate: number;
+  takerFeeRate: number;
+  initialMargin: number;
+  maintenanceMargin: number;
+  state: string;
+  minOrderSize: number;
+  eligibleForTrading: boolean;
+  ineligibleReason?: string;
+}
+
 

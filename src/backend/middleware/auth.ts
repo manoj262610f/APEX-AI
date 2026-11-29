@@ -75,6 +75,12 @@ export function requireOperatorAuth(
           error: 'Authentication required. Sign in with Google to authorize operator actions.',
         });
       }
+      const allowedEmail = (process.env.AUTHORIZED_OPERATOR_EMAIL || '').trim().toLowerCase();
+      if (allowedEmail && operator.email?.toLowerCase() !== allowedEmail) {
+        return res.status(403).json({
+          error: 'Access denied: signed-in Google account is not authorized for this deployment.',
+        });
+      }
       req.operator = operator;
       return next();
     } catch {
@@ -82,6 +88,25 @@ export function requireOperatorAuth(
         error: 'Invalid or expired authentication token.',
       });
     }
+  };
+}
+
+export function attachOptionalOperator(
+  customVerifier?: (token: string) => Promise<AuthenticatedOperator>
+) {
+  return async (req: RequestWithOperator, _res: Response, next: NextFunction) => {
+    try {
+      const operator = await verifyBearerToken(req.headers.authorization, customVerifier);
+      if (operator) {
+        const allowedEmail = (process.env.AUTHORIZED_OPERATOR_EMAIL || '').trim().toLowerCase();
+        if (!allowedEmail || operator.email?.toLowerCase() === allowedEmail) {
+          req.operator = operator;
+        }
+      }
+    } catch {
+      // Ignore invalid optional token on public read routes
+    }
+    return next();
   };
 }
 
@@ -128,10 +153,11 @@ export function createCorsMiddleware(allowedOrigins: string[]) {
       res.setHeader('Vary', 'Origin');
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Apex-Account-Id');
     if (req.method === 'OPTIONS') {
       return res.status(204).end();
     }
     return next();
   };
 }
+

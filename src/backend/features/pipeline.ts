@@ -4,8 +4,12 @@ import type {
   IndicatorSnapshot,
   MarketRegime,
   NormalizedCandle,
+  NormalizedOrderBookDepth,
   NormalizedOrderBookL1,
+  NormalizedTrade,
 } from '../../shared/types/trading.ts';
+import { analyzePriceActionAt } from '../indicators/cachedIndicators.ts';
+import { defaultLatencyProfiler } from '../monitoring/latencyProfiler.ts';
 
 function pctDiff(a: number, b: number | null): number {
   if (b === null || b === 0) return 0;
@@ -55,8 +59,11 @@ export function extractFeatureVectorAt(params: {
   indicators: IndicatorSnapshot[];
   index: number;
   orderBook?: NormalizedOrderBookL1 | null;
+  orderBookDepth?: NormalizedOrderBookDepth | null;
+  recentTrades?: NormalizedTrade[];
 }): FeatureVector | null {
-  const { symbol, timeframe, candles, indicators, index, orderBook } = params;
+  const start = performance.now();
+  const { symbol, timeframe, candles, indicators, index, orderBook, orderBookDepth, recentTrades } = params;
   if (index < 0 || index >= candles.length || index >= indicators.length) return null;
 
   const c = candles[index];
@@ -130,6 +137,58 @@ export function extractFeatureVectorAt(params: {
     }
   }
 
+  // Additional V2 quantitative structure & volatility expansion features
+  const bollingerWidthPct =
+    ind.bbUpper !== null && ind.bbLower !== null && ind.bbMiddle && ind.bbMiddle > 0
+      ? Number((((ind.bbUpper - ind.bbLower) / ind.bbMiddle) * 100).toFixed(4))
+      : 0;
+
+  let atrSum = 0;
+  let atrCnt = 0;
+  for (let k = Math.max(0, index - 20); k < index; k++) {
+    const val = indicators[k]?.atr14;
+    if (val !== null && val !== undefined && val > 0) {
+      atrSum += val;
+      atrCnt += 1;
+    }
+  }
+  const meanPastAtr = atrCnt > 0 ? atrSum / atrCnt : ind.atr14 ?? 0;
+  const volatilityExpansionRatio =
+    meanPastAtr > 0 && ind.atr14 ? Number((ind.atr14 / meanPastAtr).toFixed(4)) : 1;
+
+  const pa = index >= 12 ? analyzePriceActionAt(candles, indicators, index) : null;
+  const swingStructureBias =
+    pa?.structureBias === 'bullish' ? 1 : pa?.structureBias === 'bearish' ? -1 : 0;
+
+  let orderBookTop3Concentration: number | null = null;
+  if (orderBookDepth && (orderBookDepth.bids.length > 0 || orderBookDepth.asks.length > 0)) {
+    const totalLevelsSize =
+      orderBookDepth.bids.reduce((a, b) => a + b.size, 0) +
+      orderBookDepth.asks.reduce((a, b) => a + b.size, 0);
+    const top3Size =
+      orderBookDepth.bids.slice(0, 3).reduce((a, b) => a + b.size, 0) +
+      orderBookDepth.asks.slice(0, 3).reduce((a, b) => a + b.size, 0);
+    if (totalLevelsSize > 0) {
+      orderBookTop3Concentration = Number((top3Size / totalLevelsSize).toFixed(4));
+    }
+  }
+
+  let tradeAggressionImbalance: number | null = null;
+  if (recentTrades && recentTrades.length > 0) {
+    let buyVol = 0;
+    let sellVol = 0;
+    for (const t of recentTrades.slice(0, 40)) {
+      if (t.side === 'buy') buyVol += t.size;
+      else if (t.side === 'sell') sellVol += t.size;
+    }
+    const tot = buyVol + sellVol;
+    if (tot > 0) {
+      tradeAggressionImbalance = Number(((buyVol - sellVol) / tot).toFixed(4));
+    }
+  }
+
+  defaultLatencyProfiler.record('feature_calc_ms', performance.now() - start);
+
   return {
     symbol: symbol.toUpperCase(),
     timeframe,
@@ -151,5 +210,12 @@ export function extractFeatureVectorAt(params: {
     macdState,
     marketRegime,
     orderBookImbalance,
+    momentumAcceleration: pa?.momentumAcceleration ?? 0,
+    volatilityExpansionRatio,
+    rangeCompressionRatio: pa?.compressionRatio ?? 1,
+    bollingerWidthPct,
+    swingStructureBias,
+    orderBookTop3Concentration,
+    tradeAggressionImbalance,
   };
 }

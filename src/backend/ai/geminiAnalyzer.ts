@@ -15,10 +15,16 @@ import type { SystemMonitor } from '../monitoring/logger.ts';
 export class GeminiMarketAnalyzer {
   private readonly store: DurableTradingStore;
   private readonly monitor: SystemMonitor;
+  private readonly cache = new Map<string, { expiresAt: number; analysis: AiMarketAnalysis }>();
+  private readonly cacheTtlMs = 90_000;
 
   constructor(store: DurableTradingStore, monitor: SystemMonitor) {
     this.store = store;
     this.monitor = monitor;
+  }
+
+  public clearCache(): void {
+    this.cache.clear();
   }
 
   public async analyzeMarket(params: {
@@ -33,12 +39,27 @@ export class GeminiMarketAnalyzer {
       adx14: number | null;
     } | null;
     latestSignal?: TradingSignal | null;
+    marketMicrostructure?: {
+      spreadPct: number | null;
+      liquidityUsd: number | null;
+      fundingRate: number | null;
+      candleCount: number;
+    } | null;
     dataIsStale?: boolean;
+    bypassCache?: boolean;
   }): Promise<AiMarketAnalysis> {
     if (params.dataIsStale) {
       throw new Error(
         `Market data for ${params.symbol} is stale or unavailable. Refresh or backfill before running AI analysis.`
       );
+    }
+
+    const cacheKey = `${params.symbol.toUpperCase()}:${params.timeframe}:${params.indicators.timestamp}:${params.features.marketRegime}:${params.latestSignal?.direction ?? 'NONE'}`;
+    if (!params.bypassCache) {
+      const hit = this.cache.get(cacheKey);
+      if (hit && hit.expiresAt > Date.now()) {
+        return hit.analysis;
+      }
     }
 
     const config = getAppConfig();
@@ -97,6 +118,7 @@ export class GeminiMarketAnalyzer {
         orderBookImbalance: params.features.orderBookImbalance,
       },
       higherTimeframeContext: params.higherTimeframeContext || null,
+      marketMicrostructure: params.marketMicrostructure || null,
       latestDeterministicSignal: params.latestSignal
         ? {
             strategyName: params.latestSignal.strategyName,
@@ -109,7 +131,7 @@ export class GeminiMarketAnalyzer {
     };
 
     const prompt = `Analyze the following normalized quantitative cryptocurrency market snapshot for ${params.symbol} (${params.timeframe}).
-Identify the market regime, evaluate multi-timeframe alignment, explain bullish vs bearish evidence, define potential entry conditions (non-binding setups), highlight downside risks, and state strict invalidation conditions.
+Identify the market regime, evaluate multi-timeframe alignment and any indicator/timeframe conflicts, comment on liquidity & spread suitability if provided, explain bullish vs bearish evidence, define potential entry conditions (non-binding setups), highlight downside risks, and state strict invalidation conditions.
 Remember: your analysis is strictly advisory for risk-aware traders. Never guarantee profits or certainty, and remember confidence is a heuristic score rather than a calibrated probability.
 
 Market Snapshot:
@@ -209,6 +231,15 @@ ${JSON.stringify(sanitizedPayload)}`;
           createdAt: new Date(nowMs).toISOString(),
           advisoryOnly: true,
         };
+
+        this.cache.set(cacheKey, {
+          expiresAt: nowMs + this.cacheTtlMs,
+          analysis: record,
+        });
+        if (this.cache.size > 60) {
+          const firstKey = this.cache.keys().next().value;
+          if (firstKey) this.cache.delete(firstKey);
+        }
 
         this.store.addAiAnalysis(record);
         this.monitor.setGeminiError(null);

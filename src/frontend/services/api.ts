@@ -1,9 +1,50 @@
 import { auth } from './firebase.ts';
 
+const ACTIVE_ACCOUNT_KEY = 'apex_active_account_id';
+const listeners = new Set<(accountId: string | null) => void>();
+
+export function getActiveAccountId(): string | null {
+  try {
+    const val = window.sessionStorage.getItem(ACTIVE_ACCOUNT_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setActiveAccountId(accountId: string | null): void {
+  try {
+    if (accountId && accountId.trim()) {
+      window.sessionStorage.setItem(ACTIVE_ACCOUNT_KEY, accountId.trim());
+    } else {
+      window.sessionStorage.removeItem(ACTIVE_ACCOUNT_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+  const normalized = accountId && accountId.trim() ? accountId.trim() : null;
+  for (const cb of listeners) {
+    cb(normalized);
+  }
+}
+
+export function subscribeActiveAccountChange(
+  cb: (accountId: string | null) => void
+): () => void {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+}
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
+  const accountId = getActiveAccountId();
+  if (accountId) {
+    headers['X-Apex-Account-Id'] = accountId;
+  }
   const user = auth.currentUser;
   if (user) {
     try {

@@ -1,16 +1,19 @@
 import crypto from 'crypto';
 import type {
   DemoOrderRecord,
+  ExecutionQualityRecord,
   ProfitTargetPlan,
   RiskEvaluationResult,
 } from '../../shared/types/trading.ts';
 import { TRADING_MODE } from '../../shared/constants/trading.ts';
 import type { DurableTradingStore } from '../database/store.ts';
 import type { DeltaExchangeClient } from '../exchange/exchangeClient.ts';
-import { computeIndicatorSeries } from '../indicators/calculations.ts';
+import { computeIndicatorSeriesCached } from '../indicators/cachedIndicators.ts';
 import type { MarketDataEngine } from '../market-data/engine.ts';
+import { defaultLatencyProfiler } from '../monitoring/latencyProfiler.ts';
 import type { SystemMonitor } from '../monitoring/logger.ts';
 import type { PortfolioManager } from '../portfolio/manager.ts';
+import { computeContractNotionalUsd } from '../profit-target/engine.ts';
 import type { RiskEngine } from '../risk/engine.ts';
 
 export interface SubmitDemoOrderRequest {
@@ -30,11 +33,16 @@ export interface SubmitDemoOrderRequest {
   sessionDailyPnlUsd?: number | null;
   waitForTerminalMs?: number;
   cancelOnTimeout?: boolean;
+  expectedPrice?: number;
+  signalGeneratedAt?: string;
+  signalExpiresAt?: string;
+  maxPriceDriftPct?: number;
 }
 
 export interface SubmitDemoOrderResult {
   order: DemoOrderRecord | null;
   riskEvaluation: RiskEvaluationResult;
+  executionQuality?: ExecutionQualityRecord;
 }
 
 export interface ClosePositionResult {
@@ -43,6 +51,7 @@ export interface ClosePositionResult {
   filledSize: number;
   feesUsd: number;
   realizedPnlFromExchangeUsd: number | null;
+  executionQuality?: ExecutionQualityRecord;
 }
 
 export class DemoExecutionEngine {
@@ -193,15 +202,95 @@ export class DemoExecutionEngine {
       throw new Error(`Duplicate clientOrderId (${req.clientOrderId}) already exists with status ${duplicate.status}.`);
     }
 
+    const submitStartMs = performance.now();
+    const signalGenMs = req.signalGeneratedAt ? new Date(req.signalGeneratedAt).getTime() : submitStartMs;
     const ticker = this.marketData.getTicker(symbol);
     const orderBook = this.marketData.getOrderBook(symbol);
     const orderBookDepth = this.marketData.getOrderBookDepth(symbol);
     const product = this.marketData.getProduct(symbol);
+    const expectedPrice =
+      req.expectedPrice && req.expectedPrice > 0
+        ? req.expectedPrice
+        : req.limitPrice && req.limitPrice > 0
+          ? req.limitPrice
+          : ticker?.markPrice ?? ticker?.lastPrice ?? 0;
+
+    // Stale-signal & price-drift invalidation prior to order submission
+    if (req.signalExpiresAt) {
+      const expMs = new Date(req.signalExpiresAt).getTime();
+      if (Number.isFinite(expMs) && Date.now() > expMs) {
+        const msg = `Signal expired before execution (${req.signalExpiresAt}).`;
+        this.logStage(req.clientOrderId, 'STALE_SIGNAL_REJECTED', msg);
+        this.store.addExecutionQualityRecord({
+          id: `eq_${crypto.randomUUID()}`,
+          clientOrderId: req.clientOrderId,
+          symbol,
+          side: req.side,
+          orderType: req.orderType,
+          purpose: 'entry',
+          expectedPrice,
+          actualFillPrice: 0,
+          requestedSize: req.size,
+          filledSize: 0,
+          fillRatio: 0,
+          spreadAtSignalPct: orderBook?.spreadPct ?? null,
+          slippageBps: 0,
+          implementationShortfallBps: 0,
+          feesPaidUsd: 0,
+          signalToSubmitMs: Math.max(0, Math.round(Date.now() - signalGenMs)),
+          submitToAckMs: 0,
+          ackToFillMs: 0,
+          totalExecutionMs: 0,
+          status: 'rejected',
+          cancelledOnTimeout: false,
+          staleRejected: true,
+          timestamp: new Date().toISOString(),
+        });
+        throw new Error(msg);
+      }
+    }
+
+    const livePriceNow = ticker?.markPrice ?? ticker?.lastPrice ?? 0;
+    const maxDriftPct = req.maxPriceDriftPct ?? 0.45;
+    if (req.expectedPrice && req.expectedPrice > 0 && livePriceNow > 0) {
+      const driftPct = Math.abs((livePriceNow - req.expectedPrice) / req.expectedPrice) * 100;
+      if (driftPct > maxDriftPct) {
+        const msg = `Signal invalidated by price drift (${driftPct.toFixed(3)}% > ${maxDriftPct}% limit).`;
+        this.logStage(req.clientOrderId, 'STALE_SIGNAL_REJECTED', msg);
+        this.store.addExecutionQualityRecord({
+          id: `eq_${crypto.randomUUID()}`,
+          clientOrderId: req.clientOrderId,
+          symbol,
+          side: req.side,
+          orderType: req.orderType,
+          purpose: 'entry',
+          expectedPrice: req.expectedPrice,
+          actualFillPrice: livePriceNow,
+          requestedSize: req.size,
+          filledSize: 0,
+          fillRatio: 0,
+          spreadAtSignalPct: orderBook?.spreadPct ?? null,
+          slippageBps: Number((driftPct * 100).toFixed(2)),
+          implementationShortfallBps: Number((driftPct * 100).toFixed(2)),
+          feesPaidUsd: 0,
+          signalToSubmitMs: Math.max(0, Math.round(Date.now() - signalGenMs)),
+          submitToAckMs: 0,
+          ackToFillMs: 0,
+          totalExecutionMs: 0,
+          status: 'rejected',
+          cancelledOnTimeout: false,
+          staleRejected: true,
+          timestamp: new Date().toISOString(),
+        });
+        throw new Error(msg);
+      }
+    }
+
     const portfolioSummary = await this.portfolio.reconcile();
     const monitorStatus = this.monitor.getStatus();
 
     const candles = this.marketData.getCandles(symbol, '15m', 60);
-    const indicators = candles.length > 0 ? computeIndicatorSeries(candles) : [];
+    const indicators = candles.length > 0 ? computeIndicatorSeriesCached(symbol, '15m', candles) : [];
     const lastInd = indicators.length > 0 ? indicators[indicators.length - 1] : null;
     const volatilityAtrPct =
       lastInd?.atr14 && lastInd.close > 0 ? (lastInd.atr14 / lastInd.close) * 100 : null;
@@ -217,6 +306,7 @@ export class DemoExecutionEngine {
       }
     }
 
+    const riskStart = performance.now();
     const riskEvaluation = this.riskEngine.evaluateOrder({
       tradingMode: TRADING_MODE,
       clientOrderId: req.clientOrderId,
@@ -244,6 +334,7 @@ export class DemoExecutionEngine {
       profitTargetPlan: req.profitTargetPlan,
       sessionDailyPnlUsd: req.sessionDailyPnlUsd,
     });
+    defaultLatencyProfiler.record('risk_check_ms', performance.now() - riskStart);
 
     if (!riskEvaluation.approved) {
       this.logStage(req.clientOrderId, 'RISK_REJECTED', riskEvaluation.reason);
@@ -286,6 +377,7 @@ export class DemoExecutionEngine {
     this.logStage(req.clientOrderId, 'SUBMITTING', `Sending ${req.orderType} to Delta Testnet`);
 
     try {
+      const submitCallStart = performance.now();
       await this.exchange.positions.changeLeverage(product.id, req.leverage).catch(() => undefined);
       const exchangeOrder = await this.exchange.orders.placeDemoOrder({
         productId: product.id,
@@ -297,6 +389,9 @@ export class DemoExecutionEngine {
         clientOrderId: req.clientOrderId,
         reduceOnly: req.reduceOnly,
       });
+      const ackMs = performance.now() - submitCallStart;
+      defaultLatencyProfiler.record('order_submit_ms', ackMs);
+      defaultLatencyProfiler.record('order_ack_ms', ackMs);
 
       let merged: DemoOrderRecord = {
         ...pendingRecord,
@@ -307,6 +402,7 @@ export class DemoExecutionEngine {
       };
       this.store.upsertOrder(merged);
 
+      const fillWaitStart = performance.now();
       if (req.waitForTerminalMs && req.waitForTerminalMs > 0) {
         merged = await this.verifyOrderUntilTerminal(
           merged,
@@ -314,6 +410,54 @@ export class DemoExecutionEngine {
           Boolean(req.cancelOnTimeout)
         );
       }
+      const fillWaitMs = performance.now() - fillWaitStart;
+      defaultLatencyProfiler.record('fill_ms', ackMs + fillWaitMs);
+
+      const actualFill = merged.avgFillPrice || expectedPrice;
+      const slipDir = req.side === 'buy' ? 1 : -1;
+      const rawSlipBps =
+        expectedPrice > 0 && actualFill > 0
+          ? ((actualFill - expectedPrice) / expectedPrice) * 10000 * slipDir
+          : 0;
+      const fillNotional =
+        actualFill > 0 && product.contractValue > 0
+          ? computeContractNotionalUsd({
+              contractType: product.contractType,
+              settlingAsset: product.settlingAsset,
+              underlyingAsset: product.underlyingAsset,
+              contractValue: product.contractValue,
+              quantity: merged.filledSize || req.size,
+              price: actualFill,
+            })
+          : 0;
+      const feeRate = req.orderType === 'limit_order' ? product.makerFeeRate : product.takerFeeRate;
+      const estEntryFees = Number((fillNotional * feeRate).toFixed(6));
+      const executionQuality: ExecutionQualityRecord = {
+        id: `eq_${crypto.randomUUID()}`,
+        clientOrderId: req.clientOrderId,
+        symbol,
+        side: req.side,
+        orderType: req.orderType,
+        purpose: 'entry',
+        expectedPrice,
+        actualFillPrice: actualFill,
+        requestedSize: req.size,
+        filledSize: merged.filledSize,
+        fillRatio: req.size > 0 ? Number((merged.filledSize / req.size).toFixed(4)) : 0,
+        spreadAtSignalPct: orderBook?.spreadPct ?? null,
+        slippageBps: Number(rawSlipBps.toFixed(2)),
+        implementationShortfallBps: Number((rawSlipBps + feeRate * 10000).toFixed(2)),
+        feesPaidUsd: estEntryFees,
+        signalToSubmitMs: Math.max(0, Math.round(Date.now() - signalGenMs)),
+        submitToAckMs: Number(ackMs.toFixed(2)),
+        ackToFillMs: Number(fillWaitMs.toFixed(2)),
+        totalExecutionMs: Number((performance.now() - submitStartMs).toFixed(2)),
+        status: merged.status,
+        cancelledOnTimeout: merged.status === 'cancelled' && merged.filledSize < req.size,
+        staleRejected: false,
+        timestamp: new Date().toISOString(),
+      };
+      this.store.addExecutionQualityRecord(executionQuality);
 
       this.logStage(
         req.clientOrderId,
@@ -321,7 +465,7 @@ export class DemoExecutionEngine {
         `Order ${merged.exchangeOrderId || merged.id} status=${merged.status}, filled=${merged.filledSize}/${merged.size}`
       );
       await this.portfolio.reconcile();
-      return { order: merged, riskEvaluation };
+      return { order: merged, riskEvaluation, executionQuality };
     } catch (err) {
       // Reconcile on ambiguous timeout/network error before marking rejected so we never double-enter
       const recovered = await this.reconcileAmbiguousOrder(req.clientOrderId);
@@ -395,6 +539,7 @@ export class DemoExecutionEngine {
     this.logStage(params.clientOrderId, 'EXIT_SUBMITTING', `Closing ${params.size} ${symbol} (${params.side}) via reduce_only market order`);
 
     try {
+      const exitStartMs = performance.now();
       const placed = await this.exchange.orders.placeDemoOrder({
         productId: product.id,
         symbol,
@@ -404,12 +549,20 @@ export class DemoExecutionEngine {
         clientOrderId: params.clientOrderId,
         reduceOnly: true,
       });
+      const exitAckMs = performance.now() - exitStartMs;
+      defaultLatencyProfiler.record('order_submit_ms', exitAckMs);
+
       let merged: DemoOrderRecord = { ...pending, ...placed };
       this.store.upsertOrder(merged);
+      const fillStartMs = performance.now();
       merged = await this.verifyOrderUntilTerminal(merged, 4000, false);
+      const exitFillMs = performance.now() - fillStartMs;
+      defaultLatencyProfiler.record('fill_ms', exitAckMs + exitFillMs);
 
       const ticker = this.marketData.getTicker(symbol);
-      const exitPrice = merged.avgFillPrice || ticker?.markPrice || params.fallbackPrice || 0;
+      const orderBook = this.marketData.getOrderBook(symbol);
+      const expectedExitPrice = ticker?.markPrice || params.fallbackPrice || 0;
+      const exitPrice = merged.avgFillPrice || expectedExitPrice;
       const filledSize = merged.filledSize > 0 ? merged.filledSize : merged.status === 'filled' ? params.size : params.size;
 
       let feesUsd = 0;
@@ -427,9 +580,49 @@ export class DemoExecutionEngine {
           realizedFromExchange = rpnl;
         }
       }
-      if (feesUsd === 0 && exitPrice > 0) {
-        feesUsd = filledSize * (product.contractValue || 1) * exitPrice * product.takerFeeRate;
+      if (feesUsd === 0 && exitPrice > 0 && product.contractValue > 0) {
+        const exitNotional = computeContractNotionalUsd({
+          contractType: product.contractType,
+          settlingAsset: product.settlingAsset,
+          underlyingAsset: product.underlyingAsset,
+          contractValue: product.contractValue,
+          quantity: filledSize,
+          price: exitPrice,
+        });
+        feesUsd = exitNotional * product.takerFeeRate;
       }
+
+      const slipDir = exitSide === 'buy' ? 1 : -1;
+      const exitSlipBps =
+        expectedExitPrice > 0 && exitPrice > 0
+          ? ((exitPrice - expectedExitPrice) / expectedExitPrice) * 10000 * slipDir
+          : 0;
+      const exitEq: ExecutionQualityRecord = {
+        id: `eq_${crypto.randomUUID()}`,
+        clientOrderId: params.clientOrderId,
+        symbol,
+        side: exitSide,
+        orderType: 'market_order',
+        purpose: 'exit',
+        expectedPrice: expectedExitPrice,
+        actualFillPrice: exitPrice,
+        requestedSize: params.size,
+        filledSize,
+        fillRatio: params.size > 0 ? Number((filledSize / params.size).toFixed(4)) : 1,
+        spreadAtSignalPct: orderBook?.spreadPct ?? null,
+        slippageBps: Number(exitSlipBps.toFixed(2)),
+        implementationShortfallBps: Number((exitSlipBps + product.takerFeeRate * 10000).toFixed(2)),
+        feesPaidUsd: Number(feesUsd.toFixed(6)),
+        signalToSubmitMs: 0,
+        submitToAckMs: Number(exitAckMs.toFixed(2)),
+        ackToFillMs: Number(exitFillMs.toFixed(2)),
+        totalExecutionMs: Number((performance.now() - exitStartMs).toFixed(2)),
+        status: merged.status,
+        cancelledOnTimeout: false,
+        staleRejected: false,
+        timestamp: new Date().toISOString(),
+      };
+      this.store.addExecutionQualityRecord(exitEq);
 
       this.logStage(
         params.clientOrderId,
@@ -444,6 +637,7 @@ export class DemoExecutionEngine {
         filledSize,
         feesUsd,
         realizedPnlFromExchangeUsd: realizedFromExchange,
+        executionQuality: exitEq,
       };
     } catch (err) {
       const recovered = await this.reconcileAmbiguousOrder(params.clientOrderId);
@@ -451,12 +645,23 @@ export class DemoExecutionEngine {
         const ticker = this.marketData.getTicker(symbol);
         const exitPrice = recovered.avgFillPrice || ticker?.markPrice || params.fallbackPrice || 0;
         const filledSize = recovered.filledSize > 0 ? recovered.filledSize : params.size;
+        const exitNotional =
+          product.contractValue > 0 && exitPrice > 0
+            ? computeContractNotionalUsd({
+                contractType: product.contractType,
+                settlingAsset: product.settlingAsset,
+                underlyingAsset: product.underlyingAsset,
+                contractValue: product.contractValue,
+                quantity: filledSize,
+                price: exitPrice,
+              })
+            : 0;
         await this.portfolio.reconcile();
         return {
           order: recovered,
           exitPrice,
           filledSize,
-          feesUsd: filledSize * (product.contractValue || 1) * exitPrice * product.takerFeeRate,
+          feesUsd: exitNotional * product.takerFeeRate,
           realizedPnlFromExchangeUsd: null,
         };
       }

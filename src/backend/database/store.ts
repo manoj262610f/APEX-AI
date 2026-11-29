@@ -1,6 +1,10 @@
 import fs from 'fs';
 import path from 'path';
-import { DEFAULT_RISK_LIMITS, DEFAULT_WATCHLIST_SYMBOLS } from '../../shared/constants/trading.ts';
+import {
+  DEFAULT_EXCHANGE_ID,
+  DEFAULT_RISK_LIMITS,
+  DEFAULT_WATCHLIST_SYMBOLS,
+} from '../../shared/constants/trading.ts';
 import type {
   AiMarketAnalysis,
   AutonomousActivityEvent,
@@ -10,6 +14,7 @@ import type {
   ClosedTradeRecord,
   DemoOrderRecord,
   DemoPositionRecord,
+  ExecutionQualityRecord,
   ModelRegistryEntry,
   NormalizedCandle,
   NormalizedOrderBookDepth,
@@ -22,6 +27,7 @@ import type {
   RiskEventRecord,
   StrategyConfig,
   SystemEventRecord,
+  TradeResearchAttribution,
   TradingSignal,
 } from '../../shared/types/trading.ts';
 
@@ -72,6 +78,8 @@ export interface PersistedStoreState {
   autonomousSession: AutonomousSessionState;
   closedTrades: ClosedTradeRecord[];
   autonomousActivity: AutonomousActivityEvent[];
+  executionQualityRecords: ExecutionQualityRecord[];
+  researchAttributions: TradeResearchAttribution[];
 }
 
 const DEFAULT_STRATEGIES: StrategyConfig[] = [
@@ -224,8 +232,13 @@ const DEFAULT_STRATEGIES: StrategyConfig[] = [
 function createInitialAutonomousSession(): AutonomousSessionState {
   return {
     sessionId: null,
+    ownerUid: null,
+    exchangeId: DEFAULT_EXCHANGE_ID,
+    accountId: null,
     state: 'STOPPED',
     config: {
+      exchangeId: DEFAULT_EXCHANGE_ID,
+      accountId: undefined,
       symbol: 'BTCUSD',
       targetNetProfitInr: 50,
       maxTrades: 50,
@@ -243,6 +256,7 @@ function createInitialAutonomousSession(): AutonomousSessionState {
     peakEquityUsd: null,
     completedTradesCount: 0,
     winningTradesCount: 0,
+    targetMetTradesCount: 0,
     losingTradesCount: 0,
     rejectedAttemptsCount: 0,
     consecutiveLosses: 0,
@@ -251,6 +265,9 @@ function createInitialAutonomousSession(): AutonomousSessionState {
     realizedNetPnlInr: 0,
     totalFeesPaidUsd: 0,
     maxDrawdownPct: 0,
+    isPauseSupervisingPosition: false,
+    emergencyFlattenIncomplete: false,
+    remainingOpenPositionsCount: 0,
     activeTrade: null,
     lastSuccessfulTrade: null,
     lastRejectedAttempt: null,
@@ -289,6 +306,8 @@ function createInitialState(): PersistedStoreState {
     autonomousSession: createInitialAutonomousSession(),
     closedTrades: [],
     autonomousActivity: [],
+    executionQualityRecords: [],
+    researchAttributions: [],
   };
 }
 
@@ -369,6 +388,12 @@ export class DurableTradingStore {
         },
         closedTrades: Array.isArray(parsed.closedTrades) ? parsed.closedTrades : [],
         autonomousActivity: Array.isArray(parsed.autonomousActivity) ? parsed.autonomousActivity : [],
+        executionQualityRecords: Array.isArray(parsed.executionQualityRecords)
+          ? parsed.executionQualityRecords
+          : [],
+        researchAttributions: Array.isArray(parsed.researchAttributions)
+          ? parsed.researchAttributions
+          : [],
       };
     } catch (err) {
       this.persistenceFailures += 1;
@@ -647,6 +672,19 @@ export class DurableTradingStore {
   public addAutonomousActivity(event: AutonomousActivityEvent): void {
     this.state.autonomousActivity.unshift(event);
     this.state.autonomousActivity = this.state.autonomousActivity.slice(0, 500);
+    this.scheduleSave();
+  }
+
+  public addExecutionQualityRecord(record: ExecutionQualityRecord): void {
+    this.state.executionQualityRecords.unshift(record);
+    this.state.executionQualityRecords = this.state.executionQualityRecords.slice(0, 500);
+    this.scheduleSave();
+  }
+
+  public addResearchAttribution(attribution: TradeResearchAttribution): void {
+    if (this.state.researchAttributions.some((r) => r.tradeId === attribution.tradeId)) return;
+    this.state.researchAttributions.unshift(attribution);
+    this.state.researchAttributions = this.state.researchAttributions.slice(0, 500);
     this.scheduleSave();
   }
 }

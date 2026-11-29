@@ -203,4 +203,66 @@ describe('FX Rate Service & Profit Target Engine', () => {
     expect(inversePnl).toBeGreaterThan(0);
     expect(roundToTick(60123.37, 0.5, 'up')).toBe(60123.5);
   });
+
+  it('rejects missing, inactive, or zero contract metadata and solves inverse contract targets cleanly', () => {
+    const missingMetaPlan = calculateProfitTargetPlan({
+      symbol: 'BTCUSD',
+      side: 'buy',
+      targetNetProfitInr: 50,
+      fxQuote: VERIFIED_FX,
+      product: { ...BTC_PRODUCT, contractValue: 0 },
+      entryPrice: 60000,
+      stopLossPrice: 59500,
+      accountEquityUsd: 1000,
+      availableBalanceUsd: 1000,
+      currentExposureUsd: 0,
+      leverage: 1,
+      riskConfig: SAFE_RISK,
+    });
+    expect(missingMetaPlan.feasible).toBe(false);
+    expect(missingMetaPlan.reason).toContain('contractValue');
+
+    const inactiveMetaPlan = calculateProfitTargetPlan({
+      symbol: 'BTCUSD',
+      side: 'buy',
+      targetNetProfitInr: 50,
+      fxQuote: VERIFIED_FX,
+      product: { ...BTC_PRODUCT, state: 'settled' },
+      entryPrice: 60000,
+      stopLossPrice: 59500,
+      accountEquityUsd: 1000,
+      availableBalanceUsd: 1000,
+      currentExposureUsd: 0,
+      leverage: 1,
+      riskConfig: SAFE_RISK,
+    });
+    expect(inactiveMetaPlan.feasible).toBe(false);
+
+    const INVERSE_BTC: ProductSpec = {
+      ...BTC_PRODUCT,
+      symbol: 'BTCUSD_INV',
+      contractType: 'inverse_futures',
+      settlingAsset: 'BTC',
+      contractValue: 1,
+    };
+    const invPlan = calculateProfitTargetPlan({
+      symbol: 'BTCUSD_INV',
+      side: 'buy',
+      targetNetProfitInr: 50,
+      fxQuote: VERIFIED_FX,
+      product: INVERSE_BTC,
+      entryPrice: 60000,
+      stopLossPrice: 59400,
+      accountEquityUsd: 2000,
+      availableBalanceUsd: 2000,
+      currentExposureUsd: 0,
+      leverage: 1,
+      riskConfig: SAFE_RISK,
+    });
+    expect(invPlan.feasible).toBe(true);
+    expect(invPlan.isInverseContract).toBe(true);
+    expect(invPlan.estimatedEntryFeeUsd).toBeGreaterThan(0);
+    expect(invPlan.estimatedExitFeeUsd).toBeGreaterThan(0);
+    expect(invPlan.estimatedNetProfitInr).toBeGreaterThanOrEqual(49.5);
+  });
 });

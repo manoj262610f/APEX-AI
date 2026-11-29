@@ -101,3 +101,9 @@ export const AUTONOMOUS_STATES = [
   'EMERGENCY_STOP',
 ] as const;
 
+export const SUPPORTED_EXCHANGE_IDS = ['delta_india_testnet'] as const;
+export type ExchangeId = (typeof SUPPORTED_EXCHANGE_IDS)[number];
+
+export const DEFAULT_EXCHANGE_ID: ExchangeId = 'delta_india_testnet';
+
+

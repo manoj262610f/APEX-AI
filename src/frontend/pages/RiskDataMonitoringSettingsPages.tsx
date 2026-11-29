@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  DEFAULT_EXCHANGE_ID,
   DEFAULT_WATCHLIST_SYMBOLS,
   SUPPORTED_TIMEFRAMES,
   type Timeframe,
@@ -8,11 +9,13 @@ import type {
   CandleRevisionRecord,
   DataQualityReport,
   DeltaConnectionStatus,
+  ExchangeRegistryItem,
   RiskConfig,
   RiskEventRecord,
   SystemEventRecord,
   SystemMonitoringStatus,
 } from '../../shared/types/trading.ts';
+import { AccountConnectPanel } from '../components/AccountConnectPanel.tsx';
 import { EmptyState, Panel, StatCell, StatusText } from '../components/UiPrimitives.tsx';
 import { useAuth } from '../hooks/useAuth.tsx';
 import { apiGet, apiPost } from '../services/api.ts';
@@ -604,6 +607,8 @@ export function SettingsPage() {
   const [status, setStatus] = useState<string | null>(null);
   const [deltaStatus, setDeltaStatus] = useState<DeltaConnectionStatus | null>(null);
   const [deltaChecking, setDeltaChecking] = useState(false);
+  const [exchanges, setExchanges] = useState<ExchangeRegistryItem[]>([]);
+  const [selectedExchangeId, setSelectedExchangeId] = useState<string>(DEFAULT_EXCHANGE_ID);
 
   const checkDeltaConnection = async (force = false) => {
     setDeltaChecking(true);
@@ -639,6 +644,9 @@ export function SettingsPage() {
 
   useEffect(() => {
     void checkDeltaConnection(false);
+    void apiGet<{ exchanges: ExchangeRegistryItem[] }>('/exchanges')
+      .then((res) => setExchanges(res.exchanges))
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -671,9 +679,16 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="space-y-4 max-w-3xl">
+    <div className="space-y-4 max-w-4xl">
+      <AccountConnectPanel
+        exchanges={exchanges}
+        selectedExchangeId={selectedExchangeId}
+        onExchangeChange={(id) => setSelectedExchangeId(id)}
+        serverEnvConfigured={Boolean(deltaStatus?.credentialsConfigured)}
+      />
+
       <Panel
-        title="Delta Exchange India Testnet (Authenticated Read-Only Diagnostics)"
+        title="Delta Exchange India Testnet (Authenticated Diagnostics)"
         subtitle="Separates public market data connectivity from private authenticated account API health · Order execution remains disabled"
         action={
           <button

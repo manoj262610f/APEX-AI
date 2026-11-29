@@ -13,6 +13,14 @@ import { DeltaPositionClient } from './positionClient.ts';
 import { DeltaRestClient } from './restClient.ts';
 import { DeltaWebSocketClient } from './wsClient.ts';
 
+export interface DeltaExchangeClientOptions {
+  apiKey?: string;
+  apiSecret?: string;
+  restBaseUrl?: string;
+  wsUrl?: string;
+  startWs?: boolean;
+}
+
 export class DeltaExchangeClient {
   public readonly rest: DeltaRestClient;
   public readonly ws: DeltaWebSocketClient;
@@ -22,19 +30,29 @@ export class DeltaExchangeClient {
   public readonly account: DeltaAccountClient;
   private readonly envValidation: DeltaEnvironmentValidation;
 
-  constructor() {
+  constructor(options: DeltaExchangeClientOptions = {}) {
     const config = getAppConfig();
-    this.envValidation = validateDeltaEnvironment();
+    const restBaseUrl = (options.restBaseUrl ?? config.deltaRestBaseUrl).trim().replace(/\/$/, '');
+    const wsUrl = (options.wsUrl ?? config.deltaWsUrl).trim().replace(/\/$/, '');
+    const apiKey = (options.apiKey !== undefined ? options.apiKey : config.deltaApiKey).trim();
+    const apiSecret = (options.apiSecret !== undefined ? options.apiSecret : config.deltaApiSecret).trim();
+
+    this.envValidation = validateDeltaEnvironment({
+      TRADING_MODE: 'DEMO',
+      DELTA_REST_BASE_URL: restBaseUrl,
+      DELTA_WS_URL: wsUrl,
+    });
+
     this.rest = new DeltaRestClient({
-      baseUrl: config.deltaRestBaseUrl,
-      apiKey: config.deltaApiKey,
-      apiSecret: config.deltaApiSecret,
+      baseUrl: this.envValidation.valid ? restBaseUrl : config.deltaRestBaseUrl,
+      apiKey,
+      apiSecret,
       timeoutMs: 10000,
       maxRetries: 2,
       environmentError: this.envValidation.valid ? undefined : this.envValidation.reason,
     });
     this.ws = new DeltaWebSocketClient({
-      wsUrl: config.deltaWsUrl,
+      wsUrl: this.envValidation.valid ? wsUrl : config.deltaWsUrl,
       symbols: [...DEFAULT_WATCHLIST_SYMBOLS],
       candleTimeframes: ['1m', '5m', '15m', '1h'],
     });

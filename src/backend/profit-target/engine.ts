@@ -15,12 +15,42 @@ export function roundFixed(value: number, decimals = 6): number {
 
 export function roundToTick(price: number, tickSize: number, mode: 'nearest' | 'up' | 'down' = 'nearest'): number {
   if (!Number.isFinite(price) || price <= 0) return 0;
-  const tick = tickSize > 0 ? tickSize : 0.01;
-  const units = price / tick;
+  if (!Number.isFinite(tickSize) || tickSize <= 0) return 0;
+  const units = price / tickSize;
   const roundedUnits =
     mode === 'up' ? Math.ceil(units - 1e-9) : mode === 'down' ? Math.floor(units + 1e-9) : Math.round(units);
-  const precision = Math.min(8, Math.max(2, Math.ceil(-Math.log10(tick)) + 1));
-  return roundFixed(Math.max(tick, roundedUnits * tick), precision);
+  const precision = Math.min(8, Math.max(2, Math.ceil(-Math.log10(tickSize)) + 1));
+  return roundFixed(Math.max(tickSize, roundedUnits * tickSize), precision);
+}
+
+export function isInverseContractSpec(params: {
+  contractType?: string;
+  settlingAsset?: string;
+  underlyingAsset?: string;
+}): boolean {
+  const ct = (params.contractType || '').toLowerCase();
+  const settle = (params.settlingAsset || '').toUpperCase();
+  const under = (params.underlyingAsset || '').toUpperCase();
+  return (
+    ct.includes('inverse') ||
+    (settle.length > 0 && under.length > 0 && settle === under && settle !== 'USD' && settle !== 'USDT')
+  );
+}
+
+export function computeContractNotionalUsd(params: {
+  contractType?: string;
+  settlingAsset?: string;
+  underlyingAsset?: string;
+  contractValue: number;
+  quantity: number;
+  price: number;
+}): number {
+  if (params.quantity <= 0 || params.contractValue <= 0 || params.price <= 0) return 0;
+  if (isInverseContractSpec(params)) {
+    // Inverse contractValue represents USD/quote face value per contract
+    return params.quantity * params.contractValue;
+  }
+  return params.quantity * params.contractValue * params.price;
 }
 
 export interface CalculateProfitTargetParams {
@@ -56,16 +86,10 @@ export function computeContractGrossPnlUsd(params: {
   entryPrice: number;
   exitPrice: number;
 }): number {
-  const { contractType, settlingAsset, underlyingAsset, contractValue, side, quantity, entryPrice, exitPrice } =
-    params;
+  const { contractValue, side, quantity, entryPrice, exitPrice } = params;
   if (quantity <= 0 || entryPrice <= 0 || exitPrice <= 0 || contractValue <= 0) return 0;
 
-  const isInverse =
-    contractType.toLowerCase().includes('inverse') ||
-    (settlingAsset.toUpperCase() === underlyingAsset.toUpperCase() && settlingAsset.toUpperCase() !== 'USD');
-
-  if (isInverse) {
-    // Inverse USD-quoted contract settled in underlying coin, converted to USD at exit
+  if (isInverseContractSpec(params)) {
     const coinPnl =
       side === 'buy'
         ? quantity * contractValue * (1 / entryPrice - 1 / exitPrice)
@@ -73,7 +97,6 @@ export function computeContractGrossPnlUsd(params: {
     return coinPnl * exitPrice;
   }
 
-  // Linear perpetual/futures (Delta India standard USD-settled contracts)
   const priceDelta = side === 'buy' ? exitPrice - entryPrice : entryPrice - exitPrice;
   return quantity * contractValue * priceDelta;
 }
@@ -90,6 +113,9 @@ export function computeRoundTripCostBreakdownUsd(params: {
   slippageBps: number;
   fundingRatePer8h: number;
   expectedHoldingHours: number;
+  contractType?: string;
+  settlingAsset?: string;
+  underlyingAsset?: string;
 }): {
   entryFeeUsd: number;
   exitFeeUsd: number;
@@ -113,11 +139,16 @@ export function computeRoundTripCostBreakdownUsd(params: {
     expectedHoldingHours,
   } = params;
 
-  const entryNotional = quantity * contractValue * entryPrice;
-  const exitNotional = quantity * contractValue * exitPrice;
-  const entryRate = orderType === 'limit_order' ? makerFeeRate : takerFeeRate;
-  // Conservative assumption: protective exit or TP fill may pay taker fee if market triggered
-  const exitRate = takerFeeRate;
+  const isInverse = isInverseContractSpec(params);
+  const entryNotional = isInverse
+    ? quantity * contractValue
+    : quantity * contractValue * entryPrice;
+  const exitNotional = isInverse
+    ? quantity * contractValue
+    : quantity * contractValue * exitPrice;
+
+  const entryRate = Math.max(0, orderType === 'limit_order' ? makerFeeRate : takerFeeRate);
+  const exitRate = Math.max(0, takerFeeRate);
 
   const entryFeeUsd = entryNotional * entryRate;
   const exitFeeUsd = exitNotional * exitRate;
@@ -125,7 +156,14 @@ export function computeRoundTripCostBreakdownUsd(params: {
 
   const slipRate = Math.max(0, slippageBps) / 10000;
   const slippageUsd = entryNotional * slipRate + exitNotional * slipRate;
-  const spreadCostUsd = orderType === 'market_order' ? Math.max(0, spread) * quantity * contractValue : 0;
+
+  const spreadCostUsd =
+    orderType === 'market_order' && entryPrice > 0
+      ? isInverse
+        ? (Math.max(0, spread) * quantity * contractValue) / entryPrice
+        : Math.max(0, spread) * quantity * contractValue
+      : 0;
+
   const fundingIntervals = Math.max(0, expectedHoldingHours) / 8;
   const fundingUsd = entryNotional * Math.abs(fundingRatePer8h) * fundingIntervals;
 
@@ -148,9 +186,11 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
   const slippageBps = params.slippageBps ?? 3;
   const expectedHoldingHours = params.expectedHoldingHours ?? 2;
   const fundingRatePer8h = params.fundingRatePer8h ?? 0.0001;
-  const contractValue = params.product.contractValue > 0 ? params.product.contractValue : 0.001;
-  const tickSize = params.product.tickSize > 0 ? params.product.tickSize : 0.5;
-  const spread = params.orderBook?.spread ?? Math.max(tickSize, params.entryPrice * 0.0002);
+  const product = params.product;
+  const isInverse = product ? isInverseContractSpec(product) : false;
+
+  const rawContractVal = product?.contractValue ?? 0;
+  const rawTickSize = product?.tickSize ?? 0;
 
   const buildInfeasible = (reason: string, extraWarnings: string[] = []): ProfitTargetPlan => ({
     symbol,
@@ -163,9 +203,9 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     fxRateUsdToInr: params.fxQuote.rate,
     fxSource: params.fxQuote.source,
     fxVerified: params.fxQuote.verified,
-    contractType: params.product.contractType,
-    contractValue,
-    tickSize,
+    contractType: product?.contractType || 'unknown',
+    contractValue: rawContractVal,
+    tickSize: rawTickSize,
     entryPrice: params.entryPrice,
     takeProfitPrice: params.entryPrice,
     stopLossPrice: params.stopLossPrice,
@@ -178,6 +218,8 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     requiredMarginUsd: 0,
     leverage: params.leverage,
     estimatedGrossProfitUsd: 0,
+    estimatedEntryFeeUsd: 0,
+    estimatedExitFeeUsd: 0,
     estimatedFeesUsd: 0,
     estimatedSlippageUsd: 0,
     estimatedFundingUsd: 0,
@@ -186,10 +228,28 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     estimatedNetProfitInr: 0,
     maxLossAtStopUsd: 0,
     maxLossAtStopInr: 0,
+    isInverseContract: isInverse,
     riskRewardRatio: 0,
     warnings: Array.from(new Set([...warnings, ...extraWarnings])),
     calculatedAt: nowIso,
   });
+
+  if (
+    !product ||
+    product.state.toLowerCase() !== 'live' ||
+    !Number.isFinite(product.contractValue) ||
+    product.contractValue <= 0 ||
+    !Number.isFinite(product.tickSize) ||
+    product.tickSize <= 0
+  ) {
+    return buildInfeasible(
+      `Instrument metadata for ${symbol} is missing, inactive, or lacks verified contractValue / tickSize. Cannot compute safe profit-target sizing.`
+    );
+  }
+
+  const contractValue = product.contractValue;
+  const tickSize = product.tickSize;
+  const spread = params.orderBook?.spread ?? Math.max(tickSize, params.entryPrice * 0.0002);
 
   if (!params.fxQuote.verified || params.fxQuote.rate <= 0 || params.fxQuote.isStale) {
     return buildInfeasible(
@@ -221,15 +281,38 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     return buildInfeasible('Account balance is unavailable or zero.');
   }
 
-  if (params.product.contractType.toLowerCase().includes('quanto')) {
+  if (product.contractType.toLowerCase().includes('quanto')) {
     warnings.push('Quanto contract settlement sensitivity applies.');
+  }
+  if (isInverse) {
+    warnings.push('Inverse contract settlement applies; notional & PnL vary nonlinearly with coin price.');
   }
 
   const targetNetProfitUsd = params.targetNetProfitInr / params.fxQuote.rate;
 
-  // Compute the 4 independent quantity caps (whole contracts on Delta Exchange India)
+  const perContractNotionalUsd = computeContractNotionalUsd({
+    contractType: product.contractType,
+    settlingAsset: product.settlingAsset,
+    underlyingAsset: product.underlyingAsset,
+    contractValue,
+    quantity: 1,
+    price: params.entryPrice,
+  });
+
+  const perContractRiskUsd = Math.abs(
+    computeContractGrossPnlUsd({
+      contractType: product.contractType,
+      settlingAsset: product.settlingAsset,
+      underlyingAsset: product.underlyingAsset,
+      contractValue,
+      side: params.side,
+      quantity: 1,
+      entryPrice: params.entryPrice,
+      exitPrice: params.stopLossPrice,
+    })
+  );
+
   const riskBudgetUsd = params.accountEquityUsd * (params.riskConfig.perTradeRiskPct / 100);
-  const perContractRiskUsd = slDist * contractValue;
   const riskBudgetQty = Math.floor(perContractRiskUsd > 0 ? riskBudgetUsd / perContractRiskUsd : 0);
 
   const remainingExposureUsd = Math.max(
@@ -241,15 +324,17 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     remainingExposureUsd,
     params.availableBalanceUsd * params.leverage * 0.95
   );
-  const exposureLimitQty = Math.floor(maxByNotionalUsd / (params.entryPrice * contractValue));
+  const exposureLimitQty = Math.floor(
+    perContractNotionalUsd > 0 ? maxByNotionalUsd / perContractNotionalUsd : 0
+  );
 
   const depthLiquidityUsd = params.orderBookDepth
     ? params.orderBookDepth.bidLiquidityUsd + params.orderBookDepth.askLiquidityUsd
     : Number.POSITIVE_INFINITY;
-  // Cap single order to 20% of visible orderbook depth so slippage stays bounded
-  const liquidityMaxQty = Number.isFinite(depthLiquidityUsd)
-    ? Math.max(1, Math.floor((depthLiquidityUsd * 0.2) / (params.entryPrice * contractValue)))
-    : Number.MAX_SAFE_INTEGER;
+  const liquidityMaxQty =
+    Number.isFinite(depthLiquidityUsd) && perContractNotionalUsd > 0
+      ? Math.max(1, Math.floor((depthLiquidityUsd * 0.2) / perContractNotionalUsd))
+      : Number.MAX_SAFE_INTEGER;
   const exchangeMaxQty = Math.min(params.exchangeMaxSize ?? 10000, liquidityMaxQty);
 
   const maxSafeContracts = Math.min(riskBudgetQty, exposureLimitQty, exchangeMaxQty);
@@ -263,21 +348,21 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     );
   }
 
-  // Optimal stop/target distance bounds:
-  // Avoid targets so tight that spread/fees overwhelm move (< 0.5x single-contract round-trip cost),
-  // and avoid unrealistic targets requiring > 4.5 * ATR or > 8% price move.
   const singleContractCost = computeRoundTripCostBreakdownUsd({
     quantity: 1,
     entryPrice: params.entryPrice,
     exitPrice: params.entryPrice,
     contractValue,
-    makerFeeRate: params.product.makerFeeRate,
-    takerFeeRate: params.product.takerFeeRate,
+    makerFeeRate: product.makerFeeRate,
+    takerFeeRate: product.takerFeeRate,
     orderType,
     spread,
     slippageBps,
     fundingRatePer8h,
     expectedHoldingHours,
+    contractType: product.contractType,
+    settlingAsset: product.settlingAsset,
+    underlyingAsset: product.underlyingAsset,
   });
 
   if (targetNetProfitUsd < singleContractCost.totalCostsUsd * 0.5) {
@@ -309,17 +394,22 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
       entryPrice: params.entryPrice,
       exitPrice: params.entryPrice,
       contractValue,
-      makerFeeRate: params.product.makerFeeRate,
-      takerFeeRate: params.product.takerFeeRate,
+      makerFeeRate: product.makerFeeRate,
+      takerFeeRate: product.takerFeeRate,
       orderType,
       spread,
       slippageBps,
       fundingRatePer8h,
       expectedHoldingHours,
+      contractType: product.contractType,
+      settlingAsset: product.settlingAsset,
+      underlyingAsset: product.underlyingAsset,
     });
 
     const requiredGrossUsd = targetNetProfitUsd + baseCosts.totalCostsUsd;
-    const rawDeltaPrice = requiredGrossUsd / (q * contractValue);
+    const rawDeltaPrice = isInverse
+      ? params.entryPrice * (requiredGrossUsd / (q * contractValue))
+      : requiredGrossUsd / (q * contractValue);
     const compliantDeltaPrice = Math.max(
       rawDeltaPrice,
       minMoveUsd,
@@ -328,29 +418,31 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     const rawTp =
       params.side === 'buy'
         ? params.entryPrice + compliantDeltaPrice
-        : params.entryPrice - compliantDeltaPrice;
+        : Math.max(tickSize, params.entryPrice - compliantDeltaPrice);
     const tpPrice = roundToTick(rawTp, tickSize, params.side === 'buy' ? 'up' : 'down');
     const actualDeltaPrice = Math.abs(tpPrice - params.entryPrice);
 
-    // Re-evaluate costs using exact TP exitPrice
     const exactCosts = computeRoundTripCostBreakdownUsd({
       quantity: q,
       entryPrice: params.entryPrice,
       exitPrice: tpPrice,
       contractValue,
-      makerFeeRate: params.product.makerFeeRate,
-      takerFeeRate: params.product.takerFeeRate,
+      makerFeeRate: product.makerFeeRate,
+      takerFeeRate: product.takerFeeRate,
       orderType,
       spread,
       slippageBps,
       fundingRatePer8h,
       expectedHoldingHours,
+      contractType: product.contractType,
+      settlingAsset: product.settlingAsset,
+      underlyingAsset: product.underlyingAsset,
     });
 
     const grossUsd = computeContractGrossPnlUsd({
-      contractType: params.product.contractType,
-      settlingAsset: params.product.settlingAsset,
-      underlyingAsset: params.product.underlyingAsset,
+      contractType: product.contractType,
+      settlingAsset: product.settlingAsset,
+      underlyingAsset: product.underlyingAsset,
       contractValue,
       side: params.side,
       quantity: q,
@@ -376,7 +468,7 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
         cappedBy = 'exchange_liquidity';
       }
 
-      const candidate = {
+      selectedPlan = {
         qty: q,
         cappedBy,
         tpPrice,
@@ -387,7 +479,6 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
         rr,
       };
 
-      selectedPlan = candidate;
       if (actualDeltaPrice <= preferredIdealMove * 1.4 || q === maxSafeContracts) {
         break;
       }
@@ -395,29 +486,34 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
   }
 
   if (!selectedPlan) {
-    // Diagnose why no safe contract quantity satisfied minMoveUsd, maxMoveUsd, and minRiskRewardRatio
     const sampleCosts = computeRoundTripCostBreakdownUsd({
       quantity: maxSafeContracts,
       entryPrice: params.entryPrice,
       exitPrice: params.entryPrice,
       contractValue,
-      makerFeeRate: params.product.makerFeeRate,
-      takerFeeRate: params.product.takerFeeRate,
+      makerFeeRate: product.makerFeeRate,
+      takerFeeRate: product.takerFeeRate,
       orderType,
       spread,
       slippageBps,
       fundingRatePer8h,
       expectedHoldingHours,
+      contractType: product.contractType,
+      settlingAsset: product.settlingAsset,
+      underlyingAsset: product.underlyingAsset,
     });
     const maxPossibleGrossUsd = computeContractGrossPnlUsd({
-      contractType: params.product.contractType,
-      settlingAsset: params.product.settlingAsset,
-      underlyingAsset: params.product.underlyingAsset,
+      contractType: product.contractType,
+      settlingAsset: product.settlingAsset,
+      underlyingAsset: product.underlyingAsset,
       contractValue,
       side: params.side,
       quantity: maxSafeContracts,
       entryPrice: params.entryPrice,
-      exitPrice: params.side === 'buy' ? params.entryPrice + maxMoveUsd : Math.max(tickSize, params.entryPrice - maxMoveUsd),
+      exitPrice:
+        params.side === 'buy'
+          ? params.entryPrice + maxMoveUsd
+          : Math.max(tickSize, params.entryPrice - maxMoveUsd),
     });
     const maxPossibleNetUsd = maxPossibleGrossUsd - sampleCosts.totalCostsUsd;
 
@@ -432,12 +528,42 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     );
   }
 
-  const notionalUsd = roundFixed(selectedPlan.qty * contractValue * params.entryPrice, 2);
-  const requiredMarginUsd = roundFixed(notionalUsd / params.leverage, 2);
-  const maxLossAtStopUsd = roundFixed(
-    selectedPlan.qty * contractValue * slDist + selectedPlan.costs.totalCostsUsd,
-    4
+  const notionalUsd = roundFixed(
+    computeContractNotionalUsd({
+      contractType: product.contractType,
+      settlingAsset: product.settlingAsset,
+      underlyingAsset: product.underlyingAsset,
+      contractValue,
+      quantity: selectedPlan.qty,
+      price: params.entryPrice,
+    }),
+    2
   );
+  const requiredMarginUsd = roundFixed(notionalUsd / params.leverage, 2);
+  const slGrossLossUsd = Math.abs(
+    computeContractGrossPnlUsd({
+      contractType: product.contractType,
+      settlingAsset: product.settlingAsset,
+      underlyingAsset: product.underlyingAsset,
+      contractValue,
+      side: params.side,
+      quantity: selectedPlan.qty,
+      entryPrice: params.entryPrice,
+      exitPrice: params.stopLossPrice,
+    })
+  );
+  const maxLossAtStopUsd = roundFixed(slGrossLossUsd + selectedPlan.costs.totalCostsUsd, 4);
+
+  if (selectedPlan.moveUsd > atr * 3.5) {
+    warnings.push(
+      `Target move ($${roundFixed(selectedPlan.moveUsd, 2)}) exceeds 3.5x current ATR14 ($${roundFixed(atr, 2)}); longer multi-bar holding horizon expected.`
+    );
+  }
+  if (selectedPlan.costs.totalCostsUsd > selectedPlan.netUsd * 0.65) {
+    warnings.push(
+      `Fee/slippage/spread friction ($${roundFixed(selectedPlan.costs.totalCostsUsd, 3)}) is >65% of target net profit ($${roundFixed(selectedPlan.netUsd, 3)}); maker/limit entry recommended when spread permits.`
+    );
+  }
 
   return {
     symbol,
@@ -449,7 +575,7 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     fxRateUsdToInr: params.fxQuote.rate,
     fxSource: params.fxQuote.source,
     fxVerified: params.fxQuote.verified,
-    contractType: params.product.contractType,
+    contractType: product.contractType,
     contractValue,
     tickSize,
     entryPrice: params.entryPrice,
@@ -464,6 +590,8 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     requiredMarginUsd,
     leverage: params.leverage,
     estimatedGrossProfitUsd: roundFixed(selectedPlan.grossUsd, 4),
+    estimatedEntryFeeUsd: roundFixed(selectedPlan.costs.entryFeeUsd, 4),
+    estimatedExitFeeUsd: roundFixed(selectedPlan.costs.exitFeeUsd, 4),
     estimatedFeesUsd: roundFixed(selectedPlan.costs.totalFeesUsd, 4),
     estimatedSlippageUsd: roundFixed(selectedPlan.costs.slippageUsd, 4),
     estimatedFundingUsd: roundFixed(selectedPlan.costs.fundingUsd, 4),
@@ -472,6 +600,7 @@ export function calculateProfitTargetPlan(params: CalculateProfitTargetParams): 
     estimatedNetProfitInr: roundFixed(selectedPlan.netUsd * params.fxQuote.rate, 2),
     maxLossAtStopUsd,
     maxLossAtStopInr: roundFixed(maxLossAtStopUsd * params.fxQuote.rate, 2),
+    isInverseContract: isInverse,
     riskRewardRatio: roundFixed(selectedPlan.rr, 2),
     warnings,
     calculatedAt: nowIso,

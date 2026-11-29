@@ -1,0 +1,156 @@
+{
+  "capturedAt": "2026-11-29T11:37:57.967Z",
+  "version": "V1_BASELINE",
+  "dataset": {
+    "symbol": "BTCUSD",
+    "timeframe": "15m",
+    "bars": 720,
+    "regimes": [
+      "bull",
+      "sideways",
+      "bear",
+      "volatile_breakout"
+    ]
+  },
+  "predictionAndCalibration": {
+    "algorithm": "walk_forward_logistic_calibrated",
+    "sampleCount": 678,
+    "walkForwardFolds": 3,
+    "leakageCheckPassed": true,
+    "longOosAccuracy": 0.7936,
+    "longBrierScore": 0.1564,
+    "longLogLoss": 0.4863,
+    "longECE": 0.0334,
+    "shortOosAccuracy": 0.6461,
+    "shortBrierScore": 0.1905,
+    "shortECE": 0.0932,
+    "driftWarning": false,
+    "trainTimeMs": 80.167,
+    "limitationsIdentified": [
+      "Predicts full indicator series recomputed on every predictSetup/analyzeSymbol call (O(N) non-incremental)",
+      "Uses single logistic regression without tree/boosting or isotonic calibration comparison",
+      "No dedicated NO_TRADE probability head, MAE/MFE estimator, or ROC-AUC/precision/recall/balancedAccuracy tracking",
+      "No nested hyperparameter optimization or champion/challenger shadow model lifecycle",
+      "No post-trade research attribution or execution quality slippage/shortfall tracker"
+    ]
+  },
+  "latenciesMs": {
+    "indicatorSeries400BarsAvg": 0.628,
+    "indicatorSeries400BarsP95": 2.399,
+    "featureVectorAvg": 0.013,
+    "marketAnalysisCycleAvg": 5.685,
+    "marketAnalysisCycleP95": 26.894,
+    "modelInferenceAvg": 0.597,
+    "riskValidationAvg": 0.131
+  },
+  "strategyBacktestOOS": [
+    {
+      "strategyId": "ema_crossover_trend",
+      "oosTrades": 1,
+      "oosNetProfit": -53.31,
+      "oosWinRatePct": 0,
+      "oosProfitFactor": 0,
+      "oosExpectancy": -53.31,
+      "oosMaxDrawdownPct": 1.15,
+      "oosSharpe": 0
+    },
+    {
+      "strategyId": "trend_following",
+      "oosTrades": 2,
+      "oosNetProfit": -105.62,
+      "oosWinRatePct": 0,
+      "oosProfitFactor": 0,
+      "oosExpectancy": -52.81,
+      "oosMaxDrawdownPct": 2.36,
+      "oosSharpe": -142.73
+    },
+    {
+      "strategyId": "rsi_momentum",
+      "oosTrades": 3,
+      "oosNetProfit": 69.61,
+      "oosWinRatePct": 66.67,
+      "oosProfitFactor": 2.43,
+      "oosExpectancy": 23.2,
+      "oosMaxDrawdownPct": 1.41,
+      "oosSharpe": 0.62
+    },
+    {
+      "strategyId": "rsi_mean_reversion",
+      "oosTrades": 14,
+      "oosNetProfit": -472.85,
+      "oosWinRatePct": 7.14,
+      "oosProfitFactor": 0.07,
+      "oosExpectancy": -33.77,
+      "oosMaxDrawdownPct": 9.48,
+      "oosSharpe": -6.11
+    },
+    {
+      "strategyId": "macd_momentum",
+      "oosTrades": 4,
+      "oosNetProfit": 76.3,
+      "oosWinRatePct": 75,
+      "oosProfitFactor": 2.36,
+      "oosExpectancy": 19.07,
+      "oosMaxDrawdownPct": 1.42,
+      "oosSharpe": 0.65
+    },
+    {
+      "strategyId": "volatility_breakout",
+      "oosTrades": 2,
+      "oosNetProfit": 148.58,
+      "oosWinRatePct": 100,
+      "oosProfitFactor": 99,
+      "oosExpectancy": 74.29,
+      "oosMaxDrawdownPct": 0.32,
+      "oosSharpe": 8.23
+    },
+    {
+      "strategyId": "volume_confirmation",
+      "oosTrades": 1,
+      "oosNetProfit": -46.78,
+      "oosWinRatePct": 0,
+      "oosProfitFactor": 0,
+      "oosExpectancy": -46.78,
+      "oosMaxDrawdownPct": 0.94,
+      "oosSharpe": 0
+    },
+    {
+      "strategyId": "volatility_atr_regime",
+      "oosTrades": 4,
+      "oosNetProfit": 90.88,
+      "oosWinRatePct": 75,
+      "oosProfitFactor": 3.06,
+      "oosExpectancy": 22.72,
+      "oosMaxDrawdownPct": 1.33,
+      "oosSharpe": 0.91
+    },
+    {
+      "strategyId": "multi_indicator_confluence",
+      "oosTrades": 1,
+      "oosNetProfit": -66.21,
+      "oosWinRatePct": 0,
+      "oosProfitFactor": 0,
+      "oosExpectancy": -66.21,
+      "oosMaxDrawdownPct": 1.32,
+      "oosSharpe": 0
+    }
+  ],
+  "aggregateOosSummary": {
+    "totalOosTrades": 32,
+    "meanOosNetProfit": -39.93,
+    "meanOosProfitFactor": 11.88,
+    "maxOosDrawdownPct": 9.48
+  },
+  "dataQuality": {
+    "missingIntervals": 0,
+    "duplicateRejections": 0,
+    "revisionCount": 0
+  },
+  "executionQualityBaseline": {
+    "tracksImplementationShortfall": false,
+    "tracksSignalStalenessTtl": false,
+    "tracksLimitVsMarketRouting": false,
+    "tracksLatencyHistograms": false,
+    "tracksTrailingOrMomentumExit": false
+  }
+}

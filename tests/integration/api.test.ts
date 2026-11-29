@@ -220,6 +220,25 @@ describe('End-to-End API Integration (Mocked Exchange)', () => {
         new Response(JSON.stringify({ result: 'success', rates: { INR: 84.5 } }), { status: 200 }),
     });
 
+    const { EncryptedCredentialVault } = await import(
+      '../../src/backend/security/credentialVault.ts'
+    );
+    const { ExchangeRegistry } = await import('../../src/backend/exchanges/ExchangeRegistry.ts');
+    const { WorkspaceManager } = await import('../../src/backend/workspace/workspaceManager.ts');
+
+    const exchangeRegistry = new ExchangeRegistry();
+    const vault = new EncryptedCredentialVault({ persistToDisk: false });
+    const workspaceManager = new WorkspaceManager({
+      vault,
+      exchangeRegistry,
+      marketData,
+      backfill: mockBackfill,
+      fxService,
+      analyzer,
+      monitor,
+      persistWorkspaces: false,
+    });
+
     const app = express();
     app.use(express.json());
     app.use(
@@ -236,9 +255,16 @@ describe('End-to-End API Integration (Mocked Exchange)', () => {
         execution,
         monitor,
         fxService,
+        exchangeRegistry,
+        workspaceManager,
         customTokenVerifier: async (token) => {
-          if (token !== 'valid-test-token') throw new Error('Invalid');
-          return { uid: 'test_operator', email: 'op@test.dev', emailVerified: true };
+          if (token === 'valid-test-token') {
+            return { uid: 'test_operator', email: 'op@test.dev', emailVerified: true };
+          }
+          if (token === 'other-user-token') {
+            return { uid: 'other_operator', email: 'other@test.dev', emailVerified: true };
+          }
+          throw new Error('Invalid');
         },
       })
     );
@@ -439,5 +465,70 @@ describe('End-to-End API Integration (Mocked Exchange)', () => {
       body: JSON.stringify({ reason: 'Integration test emergency halt' }),
     }).then((r) => r.json());
     expect(emgJson.session.state).toBe('EMERGENCY_STOP');
+  });
+
+  it('serves verified exchanges, validates instruments dynamically, and isolates encrypted user accounts', async () => {
+    const exJson = await fetch(`${baseUrl}/exchanges`).then((r) => r.json());
+    expect(exJson.tradingMode).toBe('DEMO');
+    expect(exJson.exchanges.some((e: { id: string }) => e.id === 'delta_india_testnet')).toBe(true);
+
+    const instJson = await fetch(
+      `${baseUrl}/instruments?exchangeId=delta_india_testnet&eligibleOnly=true`
+    ).then((r) => r.json());
+    expect(instJson.eligibleCount).toBeGreaterThanOrEqual(1);
+    expect(instJson.instruments[0].symbol).toBe('BTCUSD');
+
+    const badEx = await fetch(`${baseUrl}/instruments?exchangeId=unverified_cex`);
+    expect(badEx.status).toBe(400);
+
+    // Unauthenticated /accounts rejected
+    const unauthAcc = await fetch(`${baseUrl}/accounts`);
+    expect(unauthAcc.status).toBe(401);
+
+    // Connect account (returns redacted summary; never echoes plaintext secrets)
+    const connRes = await fetch(`${baseUrl}/accounts/connect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-test-token',
+      },
+      body: JSON.stringify({
+        exchangeId: 'delta_india_testnet',
+        label: 'Test Account',
+        apiKey: 'demo_key_99999999',
+        apiSecret: 'demo_secret_88888888',
+      }),
+    });
+    expect(connRes.status).toBe(201);
+    const connJson = await connRes.json();
+    const accountId = connJson.account.accountId;
+    expect(connJson.account.maskedApiKey).toBe('demo****9999');
+    expect(connJson.account.apiKey).toBeUndefined();
+    expect(connJson.account.apiSecret).toBeUndefined();
+
+    // User A sees their account; User B cannot list, verify, or scope to User A's accountId
+    const listA = await fetch(`${baseUrl}/accounts`, {
+      headers: { Authorization: 'Bearer valid-test-token' },
+    }).then((r) => r.json());
+    expect(listA.accounts).toHaveLength(1);
+
+    const listB = await fetch(`${baseUrl}/accounts`, {
+      headers: { Authorization: 'Bearer other-user-token' },
+    }).then((r) => r.json());
+    expect(listB.accounts).toHaveLength(0);
+
+    const crossDash = await fetch(`${baseUrl}/dashboard`, {
+      headers: {
+        Authorization: 'Bearer other-user-token',
+        'X-Apex-Account-Id': accountId,
+      },
+    });
+    expect(crossDash.status).toBe(403);
+
+    const delRes = await fetch(`${baseUrl}/accounts/${accountId}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer valid-test-token' },
+    }).then((r) => r.json());
+    expect(delRes.disconnected).toBe(true);
   });
 });

@@ -116,10 +116,24 @@ export class PortfolioManager {
       const realizedPnl = exchangePositions.reduce((acc, p) => acc + p.realizedPnl, 0);
       const totalEquity = totalBalance + unrealizedPnl;
 
+      const { computeContractNotionalUsd } = await import('../profit-target/engine.ts');
       const totalExposureUsd = exchangePositions.reduce((acc, pos) => {
         const product = this.marketData.getProduct(pos.symbol);
-        const cv = product?.contractValue ?? 1;
-        return acc + pos.size * cv * pos.markPrice;
+        if (!product || product.contractValue <= 0) {
+          discrepancies.push(`Product metadata unavailable for open position ${pos.symbol}; exposure skipped.`);
+          return acc;
+        }
+        return (
+          acc +
+          computeContractNotionalUsd({
+            contractType: product.contractType,
+            settlingAsset: product.settlingAsset,
+            underlyingAsset: product.underlyingAsset,
+            contractValue: product.contractValue,
+            quantity: pos.size,
+            price: pos.markPrice,
+          })
+        );
       }, 0);
 
       const effectiveLeverage = totalEquity > 0 ? totalExposureUsd / totalEquity : 0;

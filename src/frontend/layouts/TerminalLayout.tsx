@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   Sliders,
   Sun,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
@@ -25,6 +26,7 @@ import type { LiveTerminalState } from '../hooks/useLiveSocket.ts';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/performance', label: 'Performance', icon: TrendingUp },
   { to: '/markets', label: 'Live Markets', icon: CandlestickChart },
   { to: '/ai', label: 'AI Intelligence', icon: Bot },
   { to: '/signals', label: 'Trading Signals', icon: Radio },

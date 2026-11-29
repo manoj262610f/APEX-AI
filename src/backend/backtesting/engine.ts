@@ -10,6 +10,7 @@ import type {
 } from '../../shared/types/trading.ts';
 import { extractFeatureVectorAt } from '../features/pipeline.ts';
 import { computeIndicatorSeries } from '../indicators/calculations.ts';
+import { computeWilsonCi95 } from '../prediction/calibratedModel.ts';
 import { evaluateStrategyAt } from '../strategies/engine.ts';
 
 export interface BacktestParams {
@@ -24,6 +25,8 @@ export interface BacktestParams {
   trainRatio?: number;
   validationRatio?: number;
   exitOnOppositeSignal?: boolean;
+  executionDelayBars?: number; // default 0 (next-bar open); 1 models 1-bar extra delay
+  partialFillAssumptionRatio?: number; // default 1.0 (e.g. 0.90 models 90% fill under depth limit)
 }
 
 interface SegmentSimResult {
@@ -67,7 +70,6 @@ function computeMetrics(
     if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
   }
 
-  // Trade-level return series for Sharpe and Sortino
   const returns = trades.map((t) => (initialCapital > 0 ? t.netPnl / initialCapital : 0));
   const meanRet =
     returns.length > 0 ? returns.reduce((a, b) => a + b, 0) / returns.length : 0;
@@ -87,6 +89,38 @@ function computeMetrics(
   const annualizationFactor = Math.sqrt(Math.max(1, trades.length));
   const sharpeRatio = stdDev > 0 ? (meanRet / stdDev) * annualizationFactor : 0;
   const sortinoRatio = downsideDev > 0 ? (meanRet / downsideDev) * annualizationFactor : 0;
+
+  const totalReturnPct = initialCapital > 0 ? (netProfit / initialCapital) * 100 : 0;
+  const calmarRatio =
+    maxDrawdownPct > 0.05 ? totalReturnPct / maxDrawdownPct : totalReturnPct > 0 ? 10 : 0;
+
+  const tpHits = trades.filter((t) => t.exitReason === 'take_profit').length;
+  const slHits = trades.filter((t) => t.exitReason === 'stop_loss').length;
+  const targetAchievementRatePct = trades.length > 0 ? (tpHits / trades.length) * 100 : 0;
+  const stopLossFrequencyPct = trades.length > 0 ? (slHits / trades.length) * 100 : 0;
+
+  const ci = computeWilsonCi95(wins.length, trades.length);
+  const winRateCi95Pct: [number, number] = [
+    Number((ci[0] * 100).toFixed(2)),
+    Number((ci[1] * 100).toFixed(2)),
+  ];
+
+  const regimeMap = new Map<string, { trades: number; wins: number; netProfit: number }>();
+  for (const t of trades) {
+    const r = t.regime || 'unknown';
+    const cur = regimeMap.get(r) ?? { trades: 0, wins: 0, netProfit: 0 };
+    cur.trades += 1;
+    if (t.netPnl > 0) cur.wins += 1;
+    cur.netProfit += t.netPnl;
+    regimeMap.set(r, cur);
+  }
+  const regimeBreakdown = Array.from(regimeMap.entries()).map(([regime, st]) => ({
+    regime,
+    trades: st.trades,
+    wins: st.wins,
+    winRatePct: Number(((st.wins / Math.max(1, st.trades)) * 100).toFixed(2)),
+    netProfit: Number(st.netProfit.toFixed(2)),
+  }));
 
   const avgHoldingSeconds =
     trades.length > 0
@@ -109,6 +143,11 @@ function computeMetrics(
     averageLoss: Number(averageLoss.toFixed(2)),
     sharpeRatio: Number(sharpeRatio.toFixed(2)),
     sortinoRatio: Number(sortinoRatio.toFixed(2)),
+    calmarRatio: Number(calmarRatio.toFixed(2)),
+    targetAchievementRatePct: Number(targetAchievementRatePct.toFixed(2)),
+    stopLossFrequencyPct: Number(stopLossFrequencyPct.toFixed(2)),
+    winRateCi95Pct,
+    regimeBreakdown,
     tradeCount: trades.length,
     averageHoldingSeconds: Math.round(avgHoldingSeconds),
     expectancy: Number(expectancy.toFixed(2)),
@@ -130,6 +169,8 @@ function simulateSegment(params: {
   slippageBps: number;
   fundingRatePer8hBps: number;
   exitOnOppositeSignal?: boolean;
+  executionDelayBars?: number;
+  partialFillAssumptionRatio?: number;
 }): SegmentSimResult {
   const {
     runId,
@@ -145,11 +186,14 @@ function simulateSegment(params: {
     slippageBps,
     fundingRatePer8hBps,
     exitOnOppositeSignal = false,
+    executionDelayBars = 0,
+    partialFillAssumptionRatio = 1,
   } = params;
 
   const feeRate = feeRateBps / 10000;
   const slippageRate = slippageBps / 10000;
   const fundingRate = fundingRatePer8hBps / 10000;
+  const fillRatio = Math.max(0.25, Math.min(1, partialFillAssumptionRatio));
 
   let capital = initialCapital;
   let peakCapital = initialCapital;
@@ -165,6 +209,7 @@ function simulateSegment(params: {
     takeProfit: number;
     entryFee: number;
     entrySlippage: number;
+    regime: string;
   }
 
   let openPos: OpenSimPos | null = null;
@@ -172,6 +217,8 @@ function simulateSegment(params: {
     side: 'long' | 'short';
     stopLoss: number;
     takeProfit: number;
+    regime: string;
+    countdown: number;
   } | null = null;
   let pendingSignalExit = false;
 
@@ -215,40 +262,46 @@ function simulateSegment(params: {
         netPnl: Number(netPnl.toFixed(2)),
         exitReason: 'signal_exit',
         holdingSeconds,
+        regime: openPos.regime,
       });
       openPos = null;
       pendingSignalExit = false;
     }
 
-    // 1. Execute pending entry from previous bar's close at this bar's open (zero look-ahead)
+    // 1. Execute pending entry after executionDelayBars at bar's open (zero look-ahead)
     if (!openPos && pendingEntry) {
-      const rawOpen = bar.open;
-      const slipCost = rawOpen * slippageRate;
-      const execPrice =
-        pendingEntry.side === 'long' ? rawOpen + slipCost : rawOpen - slipCost;
-      const riskAmount = Math.max(10, capital * (strategy.maxRiskPct / 100));
-      const slDist = Math.abs(execPrice - pendingEntry.stopLoss);
-      const rawQty = slDist > 0 ? riskAmount / slDist : (capital * 0.1) / execPrice;
-      const maxAffordableQty = (capital * 0.95) / execPrice;
-      const qty = Math.max(0, Math.min(rawQty, maxAffordableQty));
+      if (pendingEntry.countdown > 0) {
+        pendingEntry.countdown -= 1;
+      } else {
+        const rawOpen = bar.open;
+        const slipCost = rawOpen * slippageRate;
+        const execPrice =
+          pendingEntry.side === 'long' ? rawOpen + slipCost : rawOpen - slipCost;
+        const riskAmount = Math.max(10, capital * (strategy.maxRiskPct / 100));
+        const slDist = Math.abs(execPrice - pendingEntry.stopLoss);
+        const rawQty = slDist > 0 ? riskAmount / slDist : (capital * 0.1) / execPrice;
+        const maxAffordableQty = (capital * 0.95) / execPrice;
+        const qty = Math.max(0, Math.min(rawQty, maxAffordableQty)) * fillRatio;
 
-      if (qty > 0 && execPrice > 0) {
-        const entryNotional = qty * execPrice;
-        const entryFee = entryNotional * feeRate;
-        const entrySlippage = qty * slipCost;
-        capital -= entryFee;
-        openPos = {
-          side: pendingEntry.side,
-          entryTime: bar.timestamp,
-          entryPrice: execPrice,
-          quantity: qty,
-          stopLoss: pendingEntry.stopLoss,
-          takeProfit: pendingEntry.takeProfit,
-          entryFee,
-          entrySlippage,
-        };
+        if (qty > 0 && execPrice > 0) {
+          const entryNotional = qty * execPrice;
+          const entryFee = entryNotional * feeRate;
+          const entrySlippage = qty * slipCost;
+          capital -= entryFee;
+          openPos = {
+            side: pendingEntry.side,
+            entryTime: bar.timestamp,
+            entryPrice: execPrice,
+            quantity: qty,
+            stopLoss: pendingEntry.stopLoss,
+            takeProfit: pendingEntry.takeProfit,
+            entryFee,
+            entrySlippage,
+            regime: pendingEntry.regime,
+          };
+        }
+        pendingEntry = null;
       }
-      pendingEntry = null;
     }
 
     // 2. Manage open position intra-bar (conservative: stop-loss checked BEFORE take-profit)
@@ -274,7 +327,6 @@ function simulateSegment(params: {
         }
       }
 
-      // Close at end of segment if still open
       if (!exitPrice && i === endIdx - 1) {
         exitPrice =
           openPos.side === 'long'
@@ -316,12 +368,13 @@ function simulateSegment(params: {
           netPnl: Number(netPnl.toFixed(2)),
           exitReason,
           holdingSeconds,
+          regime: openPos.regime,
         });
         openPos = null;
       }
     }
 
-    // 3. Evaluate strategy strictly at closed bar `i` to schedule entry/exit on bar `i + 1`
+    // 3. Evaluate strategy strictly at closed bar `i`
     if (i < endIdx - 1 && i >= 30) {
       const features = extractFeatureVectorAt({
         symbol,
@@ -337,21 +390,26 @@ function simulateSegment(params: {
         features,
         index: i,
       });
-      if (!openPos) {
+      const regimeLabel = features?.marketRegime ?? 'unknown';
+      if (!openPos && !pendingEntry) {
         if (evalOut.direction === 'BUY') {
           pendingEntry = {
             side: 'long',
             stopLoss: evalOut.stopLoss,
             takeProfit: evalOut.takeProfit,
+            regime: regimeLabel,
+            countdown: Math.max(0, executionDelayBars),
           };
         } else if (evalOut.direction === 'SELL') {
           pendingEntry = {
             side: 'short',
             stopLoss: evalOut.stopLoss,
             takeProfit: evalOut.takeProfit,
+            regime: regimeLabel,
+            countdown: Math.max(0, executionDelayBars),
           };
         }
-      } else if (exitOnOppositeSignal) {
+      } else if (openPos && exitOnOppositeSignal) {
         if (
           (openPos.side === 'long' && evalOut.direction === 'SELL') ||
           (openPos.side === 'short' && evalOut.direction === 'BUY')
@@ -399,6 +457,9 @@ export function runBacktestSimulation(params: BacktestParams): BacktestRunResult
   const indicators = computeIndicatorSeries(sorted);
   const trainRatio = params.trainRatio ?? 0.5;
   const validationRatio = params.validationRatio ?? 0.25;
+  const executionDelayBars = params.executionDelayBars ?? 0;
+  const partialFillAssumptionRatio = params.partialFillAssumptionRatio ?? 1;
+  const fillRatio = Math.max(0.25, Math.min(1, partialFillAssumptionRatio));
 
   const trainEnd = Math.floor(sorted.length * trainRatio);
   const valEnd = Math.floor(sorted.length * (trainRatio + validationRatio));
@@ -417,6 +478,8 @@ export function runBacktestSimulation(params: BacktestParams): BacktestRunResult
     slippageBps: params.slippageBps,
     fundingRatePer8hBps: params.fundingRatePer8hBps,
     exitOnOppositeSignal: params.exitOnOppositeSignal,
+    executionDelayBars,
+    partialFillAssumptionRatio,
   });
 
   const valSim = simulateSegment({
@@ -433,6 +496,8 @@ export function runBacktestSimulation(params: BacktestParams): BacktestRunResult
     slippageBps: params.slippageBps,
     fundingRatePer8hBps: params.fundingRatePer8hBps,
     exitOnOppositeSignal: params.exitOnOppositeSignal,
+    executionDelayBars,
+    partialFillAssumptionRatio,
   });
 
   const oosSim = simulateSegment({
@@ -449,9 +514,10 @@ export function runBacktestSimulation(params: BacktestParams): BacktestRunResult
     slippageBps: params.slippageBps,
     fundingRatePer8hBps: params.fundingRatePer8hBps,
     exitOnOppositeSignal: params.exitOnOppositeSignal,
+    executionDelayBars,
+    partialFillAssumptionRatio,
   });
 
-  // Walk-forward 4-window evaluation across the dataset
   const wfWindows: BacktestRunResult['walkForwardWindows'] = [];
   const wfCount = 4;
   const wfSize = Math.floor(sorted.length / wfCount);
@@ -473,6 +539,8 @@ export function runBacktestSimulation(params: BacktestParams): BacktestRunResult
       slippageBps: params.slippageBps,
       fundingRatePer8hBps: params.fundingRatePer8hBps,
       exitOnOppositeSignal: params.exitOnOppositeSignal,
+      executionDelayBars,
+      partialFillAssumptionRatio,
     });
     wfWindows.push({
       windowIndex: w + 1,
@@ -502,6 +570,9 @@ export function runBacktestSimulation(params: BacktestParams): BacktestRunResult
     feeRateBps: params.feeRateBps,
     slippageBps: params.slippageBps,
     fundingRatePer8hBps: params.fundingRatePer8hBps,
+    executionDelayBars,
+    partialFillAssumptionRatio,
+    assumptionNote: `Zero-lookahead next-bar-open simulation (delay=${executionDelayBars} bars, fill=${Math.round(fillRatio * 100)}%, fee=${params.feeRateBps}bps/side, slippage=${params.slippageBps}bps/side, conservative SL-before-TP ordering).`,
     trainRatio,
     validationRatio,
     inSampleMetrics: trainSim.metrics,

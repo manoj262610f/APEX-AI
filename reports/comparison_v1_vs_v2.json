@@ -1,0 +1,325 @@
+{
+  "capturedAt": "2026-11-29T11:50:40.071Z",
+  "version": "V2_QUANT_COMPARISON",
+  "dataset": {
+    "symbol": "BTCUSD",
+    "timeframe": "15m",
+    "bars": 720,
+    "regimes": [
+      "bull",
+      "sideways",
+      "bear",
+      "volatile_breakout"
+    ]
+  },
+  "predictionAndCalibrationComparison": {
+    "v1": {
+      "algorithm": "walk_forward_logistic_calibrated",
+      "longOosAccuracy": 0.7936,
+      "longBrierScore": 0.1564,
+      "longLogLoss": 0.4863,
+      "longECE": 0.0334,
+      "shortOosAccuracy": 0.6461,
+      "shortBrierScore": 0.1905,
+      "shortECE": 0.0932
+    },
+    "v2": {
+      "algorithm": "walk_forward_v2_champion",
+      "championFamily": "boosted_stump_ensemble",
+      "calibrationMethod": "raw",
+      "sampleCount": 678,
+      "walkForwardFolds": 3,
+      "leakageCheckPassed": true,
+      "longOosAccuracy": 0.9037,
+      "longAccuracyCi95": [
+        0.853,
+        0.9382
+      ],
+      "longBrierScore": 0.1015,
+      "longLogLoss": 0.3521,
+      "longECE": 0.0985,
+      "longRocAuc": 0.6012,
+      "longPrAuc": 0.175,
+      "shortOosAccuracy": 0.8503,
+      "shortBrierScore": 0.1579,
+      "shortECE": 0.1352,
+      "shortRocAuc": 0.8514,
+      "noTradeBrierScore": 0.2186,
+      "trainTimeMs": 432.956,
+      "candidateBenchmarks": [
+        {
+          "family": "boosted_stump_ensemble",
+          "calibrationMethod": "raw",
+          "compositeOosScore": 0.8382,
+          "longAcc": 0.9037,
+          "longBrier": 0.1015,
+          "longEce": 0.0985,
+          "longAuc": 0.6012,
+          "shortAcc": 0.8503,
+          "shortBrier": 0.1579,
+          "shortEce": 0.1352,
+          "shortAuc": 0.8514
+        },
+        {
+          "family": "boosted_stump_ensemble",
+          "calibrationMethod": "isotonic",
+          "compositeOosScore": 0.8321,
+          "longAcc": 0.8342,
+          "longBrier": 0.1477,
+          "longEce": 0.1998,
+          "longAuc": 0.6012,
+          "shortAcc": 0.8396,
+          "shortBrier": 0.1269,
+          "shortEce": 0.0513,
+          "shortAuc": 0.8514
+        },
+        {
+          "family": "boosted_stump_ensemble",
+          "calibrationMethod": "platt",
+          "compositeOosScore": 0.8145,
+          "longAcc": 0.8503,
+          "longBrier": 0.1422,
+          "longEce": 0.2312,
+          "longAuc": 0.6012,
+          "shortAcc": 0.8503,
+          "shortBrier": 0.1432,
+          "shortEce": 0.1209,
+          "shortAuc": 0.8514
+        },
+        {
+          "family": "logistic_regression",
+          "calibrationMethod": "raw",
+          "compositeOosScore": 0.7856,
+          "longAcc": 0.9037,
+          "longBrier": 0.1116,
+          "longEce": 0.1457,
+          "longAuc": 0.4122,
+          "shortAcc": 0.6043,
+          "shortBrier": 0.2075,
+          "shortEce": 0.1328,
+          "shortAuc": 0.7814
+        },
+        {
+          "family": "logistic_regression",
+          "calibrationMethod": "platt",
+          "compositeOosScore": 0.7803,
+          "longAcc": 0.9037,
+          "longBrier": 0.1294,
+          "longEce": 0.1965,
+          "longAuc": 0.4122,
+          "shortAcc": 0.6578,
+          "shortBrier": 0.1989,
+          "shortEce": 0.1034,
+          "shortAuc": 0.7814
+        },
+        {
+          "family": "logistic_regression",
+          "calibrationMethod": "isotonic",
+          "compositeOosScore": 0.7501,
+          "longAcc": 0.6471,
+          "longBrier": 0.2234,
+          "longEce": 0.2596,
+          "longAuc": 0.4109,
+          "shortAcc": 0.7219,
+          "shortBrier": 0.1992,
+          "shortEce": 0.0995,
+          "shortAuc": 0.7812
+        }
+      ]
+    }
+  },
+  "latenciesComparisonMs": {
+    "v1": {
+      "indicatorSeries400BarsAvg": 0.628,
+      "indicatorSeries400BarsP95": 2.399,
+      "featureVectorAvg": 0.013,
+      "marketAnalysisCycleAvg": 5.685,
+      "marketAnalysisCycleP95": 26.894,
+      "modelInferenceAvg": 0.597,
+      "riskValidationAvg": 0.131
+    },
+    "v2": {
+      "indicatorSeries400BarsColdAvg": 0.4479,
+      "indicatorSeries400BarsCachedAvg": 0.0036,
+      "indicatorSeries400BarsCachedP95": 0.0069,
+      "indicatorSpeedupVsV1": "174.4x",
+      "featureVectorAvg": 0.0314,
+      "marketAnalysisCycleAvg": 8.1495,
+      "marketAnalysisCycleP95": 60.2387,
+      "modelInferenceAvg": 0.8806,
+      "riskValidationAvg": 0.1273,
+      "cacheHits": 500,
+      "cacheMisses": 125
+    }
+  },
+  "strategyBacktestComparisonOOS": {
+    "v1Aggregate": {
+      "totalOosTrades": 32,
+      "meanOosNetProfit": -39.93,
+      "meanOosProfitFactor": 11.88,
+      "maxOosDrawdownPct": 9.48
+    },
+    "v2Aggregate": {
+      "totalOosTrades": 32,
+      "meanOosNetProfit": -39.93,
+      "meanOosProfitFactor": 11.88,
+      "maxOosDrawdownPct": 9.48
+    },
+    "v2PerStrategy": [
+      {
+        "strategyId": "ema_crossover_trend",
+        "oosTrades": 1,
+        "oosNetProfit": -53.31,
+        "oosWinRatePct": 0,
+        "oosWinRateCi95Pct": [
+          0,
+          79.35
+        ],
+        "oosProfitFactor": 0,
+        "oosCalmarRatio": -0.93,
+        "oosExpectancy": -53.31,
+        "oosMaxDrawdownPct": 1.15,
+        "oosSharpe": 0
+      },
+      {
+        "strategyId": "trend_following",
+        "oosTrades": 2,
+        "oosNetProfit": -105.62,
+        "oosWinRatePct": 0,
+        "oosWinRateCi95Pct": [
+          0,
+          65.76
+        ],
+        "oosProfitFactor": 0,
+        "oosCalmarRatio": -0.9,
+        "oosExpectancy": -52.81,
+        "oosMaxDrawdownPct": 2.36,
+        "oosSharpe": -142.73
+      },
+      {
+        "strategyId": "rsi_momentum",
+        "oosTrades": 3,
+        "oosNetProfit": 69.61,
+        "oosWinRatePct": 66.67,
+        "oosWinRateCi95Pct": [
+          20.77,
+          93.85
+        ],
+        "oosProfitFactor": 2.43,
+        "oosCalmarRatio": 0.99,
+        "oosExpectancy": 23.2,
+        "oosMaxDrawdownPct": 1.41,
+        "oosSharpe": 0.62
+      },
+      {
+        "strategyId": "rsi_mean_reversion",
+        "oosTrades": 14,
+        "oosNetProfit": -472.85,
+        "oosWinRatePct": 7.14,
+        "oosWinRateCi95Pct": [
+          1.27,
+          31.47
+        ],
+        "oosProfitFactor": 0.07,
+        "oosCalmarRatio": -1,
+        "oosExpectancy": -33.77,
+        "oosMaxDrawdownPct": 9.48,
+        "oosSharpe": -6.11
+      },
+      {
+        "strategyId": "macd_momentum",
+        "oosTrades": 4,
+        "oosNetProfit": 76.3,
+        "oosWinRatePct": 75,
+        "oosWinRateCi95Pct": [
+          30.06,
+          95.44
+        ],
+        "oosProfitFactor": 2.36,
+        "oosCalmarRatio": 1.08,
+        "oosExpectancy": 19.07,
+        "oosMaxDrawdownPct": 1.42,
+        "oosSharpe": 0.65
+      },
+      {
+        "strategyId": "volatility_breakout",
+        "oosTrades": 2,
+        "oosNetProfit": 148.58,
+        "oosWinRatePct": 100,
+        "oosWinRateCi95Pct": [
+          34.24,
+          100
+        ],
+        "oosProfitFactor": 99,
+        "oosCalmarRatio": 9.42,
+        "oosExpectancy": 74.29,
+        "oosMaxDrawdownPct": 0.32,
+        "oosSharpe": 8.23
+      },
+      {
+        "strategyId": "volume_confirmation",
+        "oosTrades": 1,
+        "oosNetProfit": -46.78,
+        "oosWinRatePct": 0,
+        "oosWinRateCi95Pct": [
+          0,
+          79.35
+        ],
+        "oosProfitFactor": 0,
+        "oosCalmarRatio": -1,
+        "oosExpectancy": -46.78,
+        "oosMaxDrawdownPct": 0.94,
+        "oosSharpe": 0
+      },
+      {
+        "strategyId": "volatility_atr_regime",
+        "oosTrades": 4,
+        "oosNetProfit": 90.88,
+        "oosWinRatePct": 75,
+        "oosWinRateCi95Pct": [
+          30.06,
+          95.44
+        ],
+        "oosProfitFactor": 3.06,
+        "oosCalmarRatio": 1.37,
+        "oosExpectancy": 22.72,
+        "oosMaxDrawdownPct": 1.33,
+        "oosSharpe": 0.91
+      },
+      {
+        "strategyId": "multi_indicator_confluence",
+        "oosTrades": 1,
+        "oosNetProfit": -66.21,
+        "oosWinRatePct": 0,
+        "oosWinRateCi95Pct": [
+          0,
+          79.35
+        ],
+        "oosProfitFactor": 0,
+        "oosCalmarRatio": -1,
+        "oosExpectancy": -66.21,
+        "oosMaxDrawdownPct": 1.32,
+        "oosSharpe": 0
+      }
+    ]
+  },
+  "simulation100TradesV2": {
+    "sampleSize": 0,
+    "realizedGrossPnlUsd": 0,
+    "realizedNetPnlUsd": 0,
+    "realizedNetPnlInr": 0,
+    "totalFeesUsd": 0,
+    "totalSlippageUsd": 0,
+    "winRatePct": 0,
+    "winRateCi95Pct": [
+      0,
+      100
+    ],
+    "profitFactor": 0,
+    "maxDrawdownPct": 0,
+    "targetAchievementRatePct": 0,
+    "avgSlippageBps": 0,
+    "avgImplementationShortfallBps": 0,
+    "trailingAndResearchAttributionCount": 0
+  }
+}

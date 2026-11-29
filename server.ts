@@ -9,6 +9,7 @@ import { getAppConfig } from './src/backend/config/env.ts';
 import { defaultStore } from './src/backend/database/store.ts';
 import { DeltaExchangeClient } from './src/backend/exchange/exchangeClient.ts';
 import { FxRateService } from './src/backend/exchange/fxRateService.ts';
+import { defaultExchangeRegistry } from './src/backend/exchanges/ExchangeRegistry.ts';
 import { DemoExecutionEngine } from './src/backend/execution/engine.ts';
 import { HistoricalBackfillService } from './src/backend/market-data/backfill.ts';
 import { MarketDataEngine } from './src/backend/market-data/engine.ts';
@@ -18,8 +19,10 @@ import { AutonomousOrchestrator } from './src/backend/orchestrator/autonomousOrc
 import { PortfolioManager } from './src/backend/portfolio/manager.ts';
 import { CalibratedPredictionEngine } from './src/backend/prediction/calibratedModel.ts';
 import { RiskEngine } from './src/backend/risk/engine.ts';
+import { EncryptedCredentialVault } from './src/backend/security/credentialVault.ts';
 import { StrategyEngine } from './src/backend/strategies/engine.ts';
 import { TradingBackgroundWorker } from './src/backend/workers/tradingWorker.ts';
+import { WorkspaceManager } from './src/backend/workspace/workspaceManager.ts';
 
 async function bootstrapServer() {
   const config = getAppConfig();
@@ -80,6 +83,43 @@ async function bootstrapServer() {
     monitor,
   });
 
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+  httpServer.on('upgrade', (req, socket, head) => {
+    const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    if (pathname === '/ws') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit('connection', ws, req);
+      });
+    }
+  });
+
+  const broadcast = (event: string, payload: unknown) => {
+    const frame = JSON.stringify({ event, payload, timestamp: Date.now() });
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(frame);
+      }
+    }
+  };
+
+  const credentialVault = new EncryptedCredentialVault({ persistToDisk: true });
+  const workspaceManager = new WorkspaceManager({
+    vault: credentialVault,
+    exchangeRegistry: defaultExchangeRegistry,
+    marketData,
+    backfill,
+    fxService,
+    analyzer,
+    monitor,
+    persistWorkspaces: true,
+    onOrchestratorCreated: (ws) => {
+      ws.orchestrator.on('session', (session) => broadcast('autonomous', session));
+      ws.orchestrator.on('activity', (event) => broadcast('autonomous_activity', event));
+      ws.orchestrator.on('trade_closed', (trade) => broadcast('trade_closed', trade));
+    },
+  });
+
   app.use(
     '/api',
     createApiRouter({
@@ -97,17 +137,26 @@ async function bootstrapServer() {
       analysisEngine,
       predictionEngine,
       orchestrator,
+      exchangeRegistry: defaultExchangeRegistry,
+      workspaceManager,
     })
   );
 
   // Serve Vite in dev or built dist/ in production
   if (config.nodeEnv !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const hmrConfig =
+      process.env.DISABLE_HMR === 'true'
+        ? false
+        : {
+            server: httpServer,
+            path: '/vite-hmr',
+          };
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: hmrConfig,
       },
       appType: 'spa',
     });
@@ -119,18 +168,6 @@ async function bootstrapServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
-
-  const httpServer = http.createServer(app);
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
-
-  const broadcast = (event: string, payload: unknown) => {
-    const frame = JSON.stringify({ event, payload, timestamp: Date.now() });
-    for (const client of wss.clients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(frame);
-      }
-    }
-  };
 
   wss.on('connection', (socket) => {
     socket.send(
@@ -174,6 +211,7 @@ async function bootstrapServer() {
 
   const shutdown = () => {
     orchestrator.handleProcessShutdown();
+    workspaceManager.shutdownAll();
     worker.stop();
     wss.close();
     httpServer.close(() => process.exit(0));

@@ -2,22 +2,27 @@ import { AlertTriangle, Pause, Play, ShieldAlert, Square } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  DEFAULT_EXCHANGE_ID,
   DEFAULT_PROFIT_TARGET_PRESETS_INR,
-  DEFAULT_WATCHLIST_SYMBOLS,
 } from '../../shared/constants/trading.ts';
 import type {
   AutonomousActivityEvent,
   AutonomousSessionState,
   CalibratedPredictionResult,
   ClosedTradeRecord,
+  ConnectedExchangeAccountSummary,
   DemoPositionRecord,
+  ExchangeRegistryItem,
   FxRateQuote,
   MarketAnalysisReport,
   NormalizedTicker,
+  OpportunityScoreReport,
   PortfolioSummary,
   ProfitTargetPlan,
   SystemMonitoringStatus,
+  ValidatedExchangeInstrument,
 } from '../../shared/types/trading.ts';
+import { AccountConnectPanel } from '../components/AccountConnectPanel.tsx';
 import {
   EmptyState,
   formatInr,
@@ -29,11 +34,12 @@ import {
 } from '../components/UiPrimitives.tsx';
 import { useAuth } from '../hooks/useAuth.tsx';
 import type { LiveTerminalState } from '../hooks/useLiveSocket.ts';
-import { apiGet, apiPost } from '../services/api.ts';
+import { apiGet, apiPost, subscribeActiveAccountChange } from '../services/api.ts';
 
 interface DashboardPayload {
   monitoring: SystemMonitoringStatus;
   portfolio: PortfolioSummary;
+  accountId: string | null;
   marketVolatilityPct: number | null;
   activeStrategiesCount: number;
   openPositions: DemoPositionRecord[];
@@ -45,6 +51,7 @@ interface AutonomousStatusResponse {
   activity: AutonomousActivityEvent[];
   closedTrades: ClosedTradeRecord[];
   fxQuote: FxRateQuote | null;
+  opportunity?: OpportunityScoreReport | null;
 }
 
 interface PreviewTargetPayload {
@@ -58,12 +65,16 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
   const { user, signIn } = useAuth();
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
   const [autoData, setAutoData] = useState<AutonomousStatusResponse | null>(null);
-  const [availableSymbols, setAvailableSymbols] = useState<string[]>([...DEFAULT_WATCHLIST_SYMBOLS]);
+  const [exchanges, setExchanges] = useState<ExchangeRegistryItem[]>([]);
+  const [instruments, setInstruments] = useState<ValidatedExchangeInstrument[]>([]);
+  const [instrumentsError, setInstrumentsError] = useState<string | null>(null);
+  const [activeAccount, setActiveAccount] = useState<ConnectedExchangeAccountSummary | null>(null);
 
-  // Simple 3-step operator inputs
+  // Operator workflow parameters
+  const [exchangeId, setExchangeId] = useState<string>(DEFAULT_EXCHANGE_ID);
   const [symbol, setSymbol] = useState<string>('BTCUSD');
   const [targetNetInr, setTargetNetInr] = useState<string>('50');
-  const [maxTrades, setMaxTrades] = useState<string>('50');
+  const [maxTrades, setMaxTrades] = useState<string>('100');
   const [leverage, setLeverage] = useState<number>(1);
   const [allowAiAdvisory, setAllowAiAdvisory] = useState<boolean>(true);
   const [inputsSynced, setInputsSynced] = useState<boolean>(false);
@@ -76,26 +87,44 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  const loadExchangesAndInstruments = useCallback(async (selectedExchange: string) => {
+    try {
+      const [exRes, instRes] = await Promise.all([
+        apiGet<{ exchanges: ExchangeRegistryItem[]; defaultExchangeId?: string }>('/exchanges'),
+        apiGet<{ instruments: ValidatedExchangeInstrument[] }>(
+          `/instruments?exchangeId=${encodeURIComponent(selectedExchange)}&eligibleOnly=true`
+        ),
+      ]);
+      setExchanges(exRes.exchanges);
+      setInstruments(instRes.instruments);
+      setInstrumentsError(null);
+      if (
+        instRes.instruments.length > 0 &&
+        !instRes.instruments.some((i) => i.symbol === symbol)
+      ) {
+        setSymbol(instRes.instruments[0].symbol);
+      }
+    } catch (err) {
+      setInstrumentsError(
+        err instanceof Error ? err.message : 'Unable to load verified exchange instruments.'
+      );
+    }
+  }, [symbol]);
+
   const loadAll = useCallback(async () => {
     try {
-      const [dashRes, autoRes, mktRes] = await Promise.all([
+      const [dashRes, autoRes] = await Promise.all([
         apiGet<DashboardPayload>('/dashboard'),
         apiGet<AutonomousStatusResponse>('/autonomous/status'),
-        apiGet<{ availableSymbols?: string[]; watchlist?: string[] }>('/markets/overview').catch(() => ({
-          availableSymbols: [],
-          watchlist: [...DEFAULT_WATCHLIST_SYMBOLS],
-        })),
       ]);
 
       setDashboard(dashRes);
       setAutoData(autoRes);
 
-      const merged = Array.from(
-        new Set([...(mktRes.watchlist || DEFAULT_WATCHLIST_SYMBOLS), ...(mktRes.availableSymbols || [])])
-      );
-      if (merged.length > 0) setAvailableSymbols(merged);
-
       if (!inputsSynced && autoRes.session?.config) {
+        if (autoRes.session.config.exchangeId) {
+          setExchangeId(autoRes.session.config.exchangeId);
+        }
         setSymbol(autoRes.session.config.symbol);
         setTargetNetInr(String(autoRes.session.config.targetNetProfitInr));
         setMaxTrades(String(autoRes.session.config.maxTrades));
@@ -112,6 +141,10 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
   }, [inputsSynced]);
 
   useEffect(() => {
+    void loadExchangesAndInstruments(exchangeId);
+  }, [exchangeId, loadExchangesAndInstruments]);
+
+  useEffect(() => {
     void loadAll();
     const timer = window.setInterval(() => {
       void loadAll();
@@ -119,14 +152,19 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
     return () => clearInterval(timer);
   }, [loadAll]);
 
-  // Refresh trades/status immediately when a closed trade event arrives over WS
+  useEffect(() => {
+    return subscribeActiveAccountChange(() => {
+      setInputsSynced(false);
+      void loadAll();
+    });
+  }, [loadAll]);
+
   useEffect(() => {
     if (liveState.latestClosedTrade) {
       void loadAll();
     }
   }, [liveState.latestClosedTrade, loadAll]);
 
-  // Debounced live Profit-Target & Feasibility Preview
   useEffect(() => {
     const parsedTarget = Number(targetNetInr);
     if (!Number.isFinite(parsedTarget) || parsedTarget <= 0 || !symbol) return;
@@ -134,6 +172,7 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
     const timer = window.setTimeout(() => {
       setPreviewLoading(true);
       void apiPost<PreviewTargetPayload>('/autonomous/preview-target', {
+        exchangeId,
         symbol,
         targetNetProfitInr: parsedTarget,
         leverage,
@@ -149,7 +188,7 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
     }, 300);
 
     return () => clearTimeout(timer);
-  }, [symbol, targetNetInr, leverage]);
+  }, [exchangeId, symbol, targetNetInr, leverage, activeAccount?.accountId]);
 
   const handleAction = async (
     kind: 'start' | 'pause' | 'stop' | 'emergency-stop'
@@ -165,12 +204,17 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
         const parsedTarget = Number(targetNetInr);
         const parsedMaxTrades = Number(maxTrades);
         if (!Number.isFinite(parsedTarget) || parsedTarget <= 0) {
-          throw new Error('Enter a positive Net Profit Target in INR (e.g., 50).');
+          throw new Error('Enter a positive Target Net Profit in INR (e.g., 50).');
         }
         if (!Number.isInteger(parsedMaxTrades) || parsedMaxTrades < 1 || parsedMaxTrades > 500) {
-          throw new Error('Max trading attempts must be a whole number between 1 and 500.');
+          throw new Error('Max completed trades must be a whole number between 1 and 500.');
+        }
+        if (instruments.length === 0) {
+          throw new Error('No verified tradeable instruments loaded from selected exchange.');
         }
         const res = await apiPost<{ session: AutonomousSessionState }>('/autonomous/start', {
+          exchangeId,
+          accountId: activeAccount?.accountId,
           symbol,
           targetNetProfitInr: parsedTarget,
           maxTrades: parsedMaxTrades,
@@ -206,7 +250,7 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
         {Array.from({ length: 8 }).map((_, i) => (
           <div
             key={i}
-            className="h-20 rounded-lg bg-neutral-200/60 dark:bg-neutral-800/50 animate-pulse"
+            className="h-20 rounded-lg bg-neutral-200/60 dark:bg-neutral-800/50"
           />
         ))}
       </div>
@@ -241,6 +285,7 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
     'EMERGENCY_STOP',
   ].includes(sessionState);
 
+  const selectedInstrument = instruments.find((i) => i.symbol === symbol) ?? null;
   const selectedTicker =
     liveState.tickers[symbol] ??
     dashboard.tickers.find((t) => t.symbol === symbol) ??
@@ -267,51 +312,31 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
           ? 'warning'
           : 'neutral';
 
+  const accountReadyForExecution = Boolean(
+    activeAccount?.verified || (mon.credentialsConfigured && mon.privateAccountApiStatus === 'PRIVATE_ACCOUNT_API_CONNECTED')
+  );
+
   return (
     <div className="space-y-5">
-      {/* Safety Diagnostics Banners */}
-      {!mon.credentialsConfigured && (
-        <div className="border border-amber-500/35 bg-amber-500/5 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-neutral-700 dark:text-neutral-300">
-            <span className="font-semibold text-amber-600 dark:text-amber-400">
-              Private Testnet API Key Required to Start Autonomous DEMO Trading:
-            </span>{' '}
-            Public market feeds, FX conversion, and target feasibility calculations are live, while private
-            order execution requires <code className="font-mono">DELTA_API_KEY</code> and{' '}
-            <code className="font-mono">DELTA_API_SECRET</code> in server secrets.
-          </div>
-          <Link
-            to="/settings"
-            className="text-xs font-medium text-orange-600 dark:text-orange-400 hover:underline whitespace-nowrap"
-          >
-            Check Diagnostics
-          </Link>
-        </div>
-      )}
+      {/* Inline Encrypted Exchange Account Connection & Diagnostics */}
+      <AccountConnectPanel
+        exchanges={exchanges}
+        selectedExchangeId={exchangeId}
+        onExchangeChange={(id) => {
+          setExchangeId(id);
+        }}
+        onAccountChanged={(acc) => {
+          setActiveAccount(acc);
+          if (acc?.exchangeId) setExchangeId(acc.exchangeId);
+        }}
+        serverEnvConfigured={mon.credentialsConfigured}
+        compact
+      />
 
-      {mon.credentialsConfigured && mon.privateAccountApiStatus === 'PRIVATE_ACCOUNT_API_DISCONNECTED' && (
-        <div className="border border-rose-500/35 bg-rose-500/5 rounded-lg px-4 py-3 flex flex-wrap items-start justify-between gap-3">
-          <div className="text-xs text-neutral-700 dark:text-neutral-300 space-y-1">
-            <div>
-              <span className="font-semibold text-rose-600 dark:text-rose-400">
-                PRIVATE_ACCOUNT_API_DISCONNECTED:
-              </span>{' '}
-              {mon.privateAccountError || 'Delta Exchange India Testnet private authentication failed.'}
-            </div>
-            {mon.outboundIp && (
-              <div className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
-                Server Outbound IP:{' '}
-                <span className="text-neutral-900 dark:text-neutral-100 font-semibold">{mon.outboundIp}</span> ·
-                Whitelist this IP in your Delta Testnet API key permissions.
-              </div>
-            )}
-          </div>
-          <Link
-            to="/settings"
-            className="text-xs font-medium text-orange-600 dark:text-orange-400 hover:underline whitespace-nowrap"
-          >
-            Account Diagnostics
-          </Link>
+      {/* Emergency Stop Incomplete Flatten Critical Alert */}
+      {session?.emergencyFlattenIncomplete && (
+        <div className="border border-rose-500/50 bg-rose-500/10 rounded-lg px-4 py-3 text-xs text-rose-500 font-medium">
+          CRITICAL WARNING: Emergency Stop triggered, but {session.remainingOpenPositionsCount || 1} exchange position(s) remain unflattened. Verify and close directly on Delta Exchange Testnet immediately.
         </div>
       )}
 
@@ -319,38 +344,77 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <Panel
           title="Autonomous Profit-Target Controller"
-          subtitle="Pick symbol, set verified INR net profit target per trade and session limit, then Start (Delta India Testnet DEMO)"
+          subtitle="Select verified exchange, cryptocurrency, INR target per trade, and trade cap — strictly DEMO / Testnet"
           className="xl:col-span-7"
-          action={<StatusText label={`ENGINE: ${sessionState}`} tone={stateTone} />}
+          action={
+            <StatusText
+              label={
+                session?.isPauseSupervisingPosition
+                  ? 'ENGINE: PAUSED (SUPERVISING)'
+                  : `ENGINE: ${sessionState}`
+              }
+              tone={stateTone}
+            />
+          }
         >
           <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {/* Step 1: Symbol */}
+              {/* 1. Exchange Platform */}
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                  1. Cryptocurrency
+                  1. Exchange Platform
+                </span>
+                <select
+                  value={exchangeId}
+                  disabled={isRunning || exchanges.length === 0}
+                  onChange={(e) => setExchangeId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono font-semibold rounded-md border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#0D0E12] disabled:opacity-60"
+                >
+                  {exchanges.length === 0 ? (
+                    <option value={DEFAULT_EXCHANGE_ID}>Delta India Testnet (Loading...)</option>
+                  ) : (
+                    exchanges.map((ex) => (
+                      <option key={ex.id} value={ex.id}>
+                        {ex.shortName} (DEMO)
+                      </option>
+                    ))
+                  )}
+                </select>
+                <div className="text-[11px] text-neutral-500">Verified adapter only</div>
+              </label>
+
+              {/* 2. Cryptocurrency */}
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
+                  2. Cryptocurrency
                 </span>
                 <select
                   value={symbol}
-                  disabled={isRunning}
+                  disabled={isRunning || instruments.length === 0}
                   onChange={(e) => setSymbol(e.target.value)}
                   className="w-full px-3 py-2 text-xs font-mono font-semibold rounded-md border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#0D0E12] disabled:opacity-60"
                 >
-                  {availableSymbols.map((sym) => (
-                    <option key={sym} value={sym}>
-                      {sym}
-                    </option>
-                  ))}
+                  {instruments.length === 0 ? (
+                    <option value="">Unavailable — loading instruments</option>
+                  ) : (
+                    instruments.map((inst) => (
+                      <option key={inst.symbol} value={inst.symbol}>
+                        {inst.symbol}
+                      </option>
+                    ))
+                  )}
                 </select>
                 <div className="text-[11px] font-mono tabular-nums text-neutral-500">
-                  Mark: {selectedTicker ? `$${formatPrice(selectedTicker.markPrice)}` : 'Loading...'}
+                  {selectedTicker
+                    ? `Mark: $${formatPrice(selectedTicker.markPrice)}`
+                    : instrumentsError || 'Loading feed...'}
                 </div>
               </label>
 
-              {/* Step 2: Net Profit Target INR */}
+              {/* 3. Target Net Profit INR */}
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                  2. Net Target / Trade (₹ INR)
+                  3. Target Net Profit / Trade (₹ INR)
                 </span>
                 <input
                   type="number"
@@ -362,13 +426,13 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
                   placeholder="50"
                   className="w-full px-3 py-2 text-xs font-mono tabular-nums font-semibold rounded-md border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#0D0E12] disabled:opacity-60"
                 />
-                <div className="text-[11px] text-neutral-500">Net after fees, slippage & spread</div>
+                <div className="text-[11px] text-neutral-500">Target only (losses can occur)</div>
               </label>
 
-              {/* Step 3: Max Trades */}
+              {/* 4. Max Completed Trades */}
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                  3. Max Trades Limit
+                  4. Max Completed Trades
                 </span>
                 <input
                   type="number"
@@ -378,35 +442,27 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
                   disabled={isRunning}
                   value={maxTrades}
                   onChange={(e) => setMaxTrades(e.target.value)}
-                  placeholder="50"
+                  placeholder="100"
                   className="w-full px-3 py-2 text-xs font-mono tabular-nums font-semibold rounded-md border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#0D0E12] disabled:opacity-60"
                 />
                 <div className="text-[11px] text-neutral-500">Rejected attempts do not count</div>
               </label>
-
-              {/* Leverage Cap */}
-              <label className="block space-y-1">
-                <span className="text-xs font-medium text-neutral-600 dark:text-neutral-400">
-                  Safe Leverage Cap
-                </span>
-                <select
-                  value={leverage}
-                  disabled={isRunning}
-                  onChange={(e) => setLeverage(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-xs font-mono font-semibold rounded-md border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#0D0E12] disabled:opacity-60"
-                >
-                  <option value={1}>1x (Safest Default)</option>
-                  <option value={2}>2x (Conservative)</option>
-                  <option value={3}>3x (Max Allowed Cap)</option>
-                </select>
-                <div className="text-[11px] text-neutral-500">Single open trade at a time</div>
-              </label>
             </div>
 
-            {/* INR Presets + Advisory Toggle */}
+            {selectedInstrument && (
+              <div className="text-[11px] font-mono text-neutral-500 flex flex-wrap items-center gap-x-4 gap-y-1 bg-neutral-50 dark:bg-[#0B0C10] px-3 py-1.5 rounded border border-neutral-200 dark:border-neutral-800/70">
+                <span>Contract: {selectedInstrument.contractType}</span>
+                <span>Value: {selectedInstrument.contractValue}</span>
+                <span>Tick: {selectedInstrument.tickSize}</span>
+                <span>Taker Fee: {(selectedInstrument.takerFeeRate * 100).toFixed(3)}%</span>
+                <span>Settle: {selectedInstrument.settlingAsset}</span>
+              </div>
+            )}
+
+            {/* Presets + Leverage + Advisory Toggle */}
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs text-neutral-500 mr-1">Target Presets:</span>
+                <span className="text-xs text-neutral-500 mr-1">INR Targets:</span>
                 {DEFAULT_PROFIT_TARGET_PRESETS_INR.map((amt) => (
                   <button
                     key={amt}
@@ -424,23 +480,39 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
                 ))}
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400 cursor-pointer">
-                <input
-                  type="checkbox"
-                  disabled={isRunning}
-                  checked={allowAiAdvisory}
-                  onChange={(e) => setAllowAiAdvisory(e.target.checked)}
-                  className="rounded border-neutral-400"
-                />
-                <span>Include Gemini Advisory Summary</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400">
+                  <span>Leverage Cap</span>
+                  <select
+                    value={leverage}
+                    disabled={isRunning}
+                    onChange={(e) => setLeverage(Number(e.target.value))}
+                    className="px-2 py-1 text-xs font-mono rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#0D0E12]"
+                  >
+                    <option value={1}>1x</option>
+                    <option value={2}>2x</option>
+                    <option value={3}>3x</option>
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-2 text-xs text-neutral-600 dark:text-neutral-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={isRunning}
+                    checked={allowAiAdvisory}
+                    onChange={(e) => setAllowAiAdvisory(e.target.checked)}
+                    className="rounded border-neutral-400"
+                  />
+                  <span>Gemini Advisory</span>
+                </label>
+              </div>
             </div>
 
             {/* Action Buttons */}
             <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-neutral-200 dark:border-neutral-800">
               <button
                 type="button"
-                disabled={isRunning || actionBusy !== null}
+                disabled={isRunning || actionBusy !== null || instruments.length === 0}
                 onClick={() => void handleAction('start')}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-45 transition-colors"
               >
@@ -483,6 +555,12 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
               </button>
             </div>
 
+            {!accountReadyForExecution && (
+              <div className="text-[11px] text-amber-600 dark:text-amber-400">
+                Note: Trading execution requires a verified DEMO exchange account above. Pre-trade math and market feeds run live while unauthenticated.
+              </div>
+            )}
+
             {actionError && (
               <div className="text-xs font-mono text-rose-500 bg-rose-500/10 border border-rose-500/30 rounded px-3 py-2">
                 {actionError}
@@ -506,10 +584,10 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
           </div>
         </Panel>
 
-        {/* Live Target Math & Regime Feasibility Preview */}
+        {/* Live Target Math & Pre-Start Max Risk Disclosure */}
         <Panel
-          title="Profit Target Math & Market Regime"
-          subtitle="Real-time USD/INR conversion, fee/slippage deduction & risk-capped contract sizing"
+          title="Profit Target Math & Risk Disclosure"
+          subtitle="Verified USD/INR conversion, full round-trip fees, worst-case stop risk & calibrated win probability"
           className="xl:col-span-5"
           action={
             preview?.plan ? (
@@ -563,7 +641,7 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
                 <div className="flex justify-between border-b border-neutral-100 dark:border-neutral-800/70 py-1">
                   <span className="text-neutral-500">Safe Size</span>
                   <span className="font-semibold">
-                    {preview.plan.quantity} contracts (cap: {preview.plan.cappedBy})
+                    {preview.plan.quantity} {preview.plan.isInverseContract ? 'inv. ' : ''}contracts
                   </span>
                 </div>
                 <div className="flex justify-between border-b border-neutral-100 dark:border-neutral-800/70 py-1">
@@ -579,27 +657,29 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
                   </span>
                 </div>
                 <div className="flex justify-between border-b border-neutral-100 dark:border-neutral-800/70 py-1">
-                  <span className="text-neutral-500">Est. Gross Profit</span>
-                  <span>${preview.plan.estimatedGrossProfitUsd.toFixed(4)}</span>
+                  <span className="text-neutral-500">Entry + Exit Fees</span>
+                  <span className="text-neutral-400">
+                    -${preview.plan.estimatedFeesUsd.toFixed(4)}
+                  </span>
                 </div>
                 <div className="flex justify-between border-b border-neutral-100 dark:border-neutral-800/70 py-1">
-                  <span className="text-neutral-500">Est. Fees + Slip</span>
+                  <span className="text-neutral-500">Slip + Spread + Fund</span>
                   <span className="text-neutral-400">
                     -${(
-                      preview.plan.estimatedFeesUsd +
                       preview.plan.estimatedSlippageUsd +
-                      preview.plan.estimatedSpreadCostUsd
+                      preview.plan.estimatedSpreadCostUsd +
+                      preview.plan.estimatedFundingUsd
                     ).toFixed(4)}
                   </span>
                 </div>
                 <div className="flex justify-between py-1 font-semibold">
-                  <span className="text-neutral-500">Expected Net</span>
+                  <span className="text-neutral-500">Target Net</span>
                   <span className="text-emerald-500">
                     {formatInr(preview.plan.estimatedNetProfitInr)} (${preview.plan.estimatedNetProfitUsd.toFixed(3)})
                   </span>
                 </div>
-                <div className="flex justify-between py-1">
-                  <span className="text-neutral-500">Max Risk @ Stop</span>
+                <div className="flex justify-between py-1 font-semibold">
+                  <span className="text-neutral-500">Max Loss @ Stop</span>
                   <span className="text-rose-500">
                     -{formatInr(preview.plan.maxLossAtStopInr)}
                   </span>
@@ -607,16 +687,29 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
               </div>
 
               {preview.prediction && (
-                <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between text-[11px] font-mono text-neutral-500">
-                  <span>
-                    Calibrated TP-Before-SL Prob:{' '}
-                    <strong className="text-neutral-900 dark:text-neutral-100">
-                      {(preview.prediction.tpBeforeSlProbability * 100).toFixed(1)}%
-                    </strong>
-                  </span>
-                  <span>Brier={preview.prediction.brierScore} · n={preview.prediction.trainingSampleCount}</span>
+                <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-1 text-[11px] font-mono text-neutral-500">
+                  <div className="flex items-center justify-between">
+                    <span>
+                      Calibrated Prob (TP &lt; SL):{' '}
+                      <strong className="text-neutral-900 dark:text-neutral-100">
+                        {(preview.prediction.tpBeforeSlProbability * 100).toFixed(1)}%
+                      </strong>
+                    </span>
+                    <StatusText
+                      label={preview.prediction.approved ? 'ML GATE PASS' : 'ML GATE HOLD'}
+                      tone={preview.prediction.approved ? 'healthy' : 'warning'}
+                    />
+                  </div>
+                  <div>
+                    Brier={preview.prediction.brierScore} · n={preview.prediction.trainingSampleCount}
+                    {preview.prediction.rejectionReason ? ` · ${preview.prediction.rejectionReason}` : ''}
+                  </div>
                 </div>
               )}
+
+              <p className="text-[11px] text-neutral-500 pt-1 border-t border-neutral-200 dark:border-neutral-800">
+                Profit targets represent net take-profit sizing objectives under risk caps and are not guaranteed; adverse market moves can trigger stop-losses.
+              </p>
             </div>
           ) : null}
         </Panel>
@@ -650,9 +743,9 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
           subtext={unrealizedInr !== null ? `Approx ${formatInr(unrealizedInr)}` : 'No open exposure'}
         />
         <StatCell
-          label="Completed / Target"
+          label="Completed / Limit"
           value={`${session?.completedTradesCount ?? 0} / ${session?.config.maxTrades ?? maxTrades}`}
-          subtext={`Won: ${session?.winningTradesCount ?? 0} · Lost: ${session?.losingTradesCount ?? 0} · Win: ${winRatePct}%`}
+          subtext={`Won: ${session?.winningTradesCount ?? 0} (Target Met: ${session?.targetMetTradesCount ?? 0}) · Win: ${winRatePct}%`}
         />
         <StatCell
           label="Fees & Drawdown"
@@ -662,16 +755,137 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
         <StatCell
           label="Rejected / Unfilled"
           value={String(session?.rejectedAttemptsCount ?? 0)}
-          subtext="Not counted toward trade limit"
+          subtext="Excluded from trade limit"
           tone={(session?.rejectedAttemptsCount ?? 0) > 0 ? 'warning' : 'neutral'}
         />
       </div>
+
+      {/* Secondary AI & Quantitative Intelligence Readout (Zero Manual Clutter) */}
+      {(preview?.analysis || session?.lastAnalysis) && (
+        <Panel
+          title="AI & Quantitative Intelligence"
+          subtitle="Live regime classification, calibrated probabilities, target feasibility & data quality"
+          action={
+            <Link to="/performance" className="text-xs text-orange-500 hover:underline whitespace-nowrap">
+              Performance &amp; Research
+            </Link>
+          }
+        >
+          {(() => {
+            const activeAnalysis = preview?.analysis ?? session?.lastAnalysis ?? null;
+            const activePred = preview?.prediction ?? session?.lastPrediction ?? null;
+            const activeOpp =
+              activeAnalysis?.opportunity ??
+              session?.lastOpportunity ??
+              autoData?.opportunity ??
+              null;
+            const v2Dec =
+              activeOpp?.decision ??
+              activeAnalysis?.v2Decision ??
+              (activeAnalysis?.decision === 'BUY'
+                ? 'LONG'
+                : activeAnalysis?.decision === 'SELL'
+                  ? 'SHORT'
+                  : activeAnalysis?.decision ?? 'WAIT');
+            return (
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 text-xs font-mono tabular-nums">
+                <div>
+                  <div className="text-neutral-500 font-sans">Market Regime</div>
+                  <div className="font-semibold uppercase mt-0.5">
+                    {(activeAnalysis?.regime ?? 'uncertain').replace(/_/g, ' ')}
+                  </div>
+                  <div className="text-[11px] text-neutral-500">
+                    Conf {Math.round((activeAnalysis?.regimeConfidence ?? 0) * 100)}%
+                  </div>
+                </div>
+                <div>
+                  <div className="text-neutral-500 font-sans">AI Decision</div>
+                  <div
+                    className={`font-semibold mt-0.5 ${
+                      v2Dec === 'LONG'
+                        ? 'text-emerald-500'
+                        : v2Dec === 'SHORT'
+                          ? 'text-rose-500'
+                          : 'text-amber-500'
+                    }`}
+                  >
+                    {v2Dec}
+                  </div>
+                  <div className="text-[11px] text-neutral-500">
+                    Score {activeOpp?.opportunityScore ?? activeAnalysis?.signalStrength ?? 0}/100
+                  </div>
+                </div>
+                <div>
+                  <div className="text-neutral-500 font-sans">Probabilities (L/S/NT)</div>
+                  <div className="font-semibold mt-0.5">
+                    {activePred?.longProbability !== undefined
+                      ? `${Math.round(activePred.longProbability * 100)}% / ${Math.round((activePred.shortProbability ?? 0.5) * 100)}% / ${Math.round((activePred.noTradeProbability ?? 0) * 100)}%`
+                      : '—'}
+                  </div>
+                  <div className="text-[11px] text-neutral-500">
+                    TP&lt;SL {activePred ? `${(activePred.tpBeforeSlProbability * 100).toFixed(1)}%` : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-neutral-500 font-sans">Calibration</div>
+                  <div className="font-semibold mt-0.5">
+                    {activePred ? `Brier ${activePred.brierScore}` : 'Pending'}
+                  </div>
+                  <div className="text-[11px] text-neutral-500">
+                    ECE {activePred?.ece ?? '—'} · AUC {activePred?.rocAuc ?? '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-neutral-500 font-sans">Target &amp; Net EV</div>
+                  <div className="font-semibold mt-0.5">
+                    {preview?.plan?.feasible ? 'FEASIBLE' : 'HOLD'}
+                  </div>
+                  <div className="text-[11px] text-neutral-500">
+                    {activeOpp
+                      ? `EV ${formatInr(activeOpp.expectedNetRewardInr)}`
+                      : preview?.plan
+                        ? `Net ${formatInr(preview.plan.estimatedNetProfitInr)}`
+                        : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-neutral-500 font-sans">Risk &amp; ML Gate</div>
+                  <div className="font-semibold mt-0.5">
+                    {activePred?.approved ? 'PASS' : activePred ? 'HOLD' : 'STANDBY'}
+                  </div>
+                  <div className="text-[11px] text-neutral-500">
+                    {activeOpp?.recommendedOrderType ?? 'market_order'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-neutral-500 font-sans">Data Quality</div>
+                  <div className="font-semibold mt-0.5">
+                    {activeAnalysis?.dataFresh ? 'FRESH' : 'STALE'}
+                  </div>
+                  <div className="text-[11px] text-neutral-500">
+                    Spread {activeAnalysis?.spreadPct !== null && activeAnalysis?.spreadPct !== undefined ? `${activeAnalysis.spreadPct.toFixed(3)}%` : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-neutral-500 font-sans">Active Model</div>
+                  <div className="font-semibold mt-0.5 truncate">
+                    {activePred?.modelFamily ? activePred.modelFamily.replace(/_/g, ' ') : 'Walk-Forward V2'}
+                  </div>
+                  <div className="text-[11px] text-neutral-500 truncate">
+                    v{activePred?.modelVersion ?? '2.0'} · TTL {activeOpp ? `${Math.round(activeOpp.signalTtlMs / 1000)}s` : '90s'}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </Panel>
+      )}
 
       {/* Active Open Position Supervision Card + Last Outcomes */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <Panel
           title="Current Open Position"
-          subtitle="Verified against Delta Testnet /v2/positions/margined"
+          subtitle="Verified against exchange margined positions"
           action={
             <Link to="/positions" className="text-xs text-orange-500 hover:underline">
               Positions
@@ -707,20 +921,20 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
               </div>
               {session?.activeTrade && (
                 <div className="text-[11px] text-neutral-500 pt-1 border-t border-neutral-200 dark:border-neutral-800">
-                  Expected Net: {formatInr(session.activeTrade.expectedNetProfitInr)} · Strategy:{' '}
-                  {session.activeTrade.strategyId || 'deterministic'}
+                  Protection: {session.activeTrade.protectionMode || 'server_supervised_reduce_only'} · Target:{' '}
+                  {formatInr(session.activeTrade.expectedNetProfitInr)}
                 </div>
               )}
             </div>
           ) : (
             <EmptyState
               title="No Open Demo Position"
-              description="Only 1 active autonomous trade is allowed at a time. New entries require confirmed strategy & risk validation."
+              description="Only 1 active autonomous trade is allowed at a time. New entries require confirmed strategy, calibration & risk validation."
             />
           )}
         </Panel>
 
-        <Panel title="Last Successful Trade" subtitle="Actual realized vs expected">
+        <Panel title="Last Completed Trade" subtitle="Realized outcome vs configured INR target">
           {session?.lastSuccessfulTrade ? (
             <div className="space-y-1.5 text-xs font-mono tabular-nums">
               <div className="flex justify-between font-semibold">
@@ -818,7 +1032,7 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
 
         <Panel
           title="Verified Closed Trades Journal"
-          subtitle="Separated Expected vs Predicted vs Realized Gross & Realized Net (USD / INR)"
+          subtitle="Expected vs Realized Gross & Realized Net (USD / INR)"
           className="xl:col-span-7"
           action={
             <Link to="/orders" className="text-xs text-orange-500 hover:underline">
@@ -839,7 +1053,7 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
                     <th className="text-left py-2 font-medium">Symbol</th>
                     <th className="text-right py-2 font-medium">Qty</th>
                     <th className="text-right py-2 font-medium">Entry / Exit</th>
-                    <th className="text-right py-2 font-medium">Expected ₹</th>
+                    <th className="text-right py-2 font-medium">Target ₹</th>
                     <th className="text-right py-2 font-medium">Gross $</th>
                     <th className="text-right py-2 font-medium">Fees $</th>
                     <th className="text-right py-2 font-medium">Realized Net</th>
@@ -860,7 +1074,7 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
                         ${formatPrice(t.entryPrice)} → ${formatPrice(t.exitPrice)}
                       </td>
                       <td className="py-2 text-right text-neutral-500">
-                        {formatInr(t.expectedProfitInr)}
+                        {formatInr(t.targetNetProfitInr ?? t.expectedProfitInr)}
                       </td>
                       <td className="py-2 text-right">${t.realizedGrossPnlUsd.toFixed(3)}</td>
                       <td className="py-2 text-right text-neutral-500">-${t.feesPaidUsd.toFixed(4)}</td>
@@ -883,4 +1097,3 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
     </div>
   );
 }
-

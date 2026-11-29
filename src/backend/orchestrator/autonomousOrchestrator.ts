@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { EventEmitter } from 'events';
 import {
-  AUTONOMOUS_SAFE_RISK_DEFAULTS,
+  DEFAULT_EXCHANGE_ID,
   type Timeframe,
 } from '../../shared/constants/trading.ts';
 import type {
@@ -14,6 +14,7 @@ import type {
   ClosedTradeRecord,
   FxRateQuote,
   MarketAnalysisReport,
+  ProductSpec,
   ProfitTargetPlan,
 } from '../../shared/types/trading.ts';
 import type { GeminiMarketAnalyzer } from '../ai/geminiAnalyzer.ts';
@@ -24,7 +25,7 @@ import type { DeltaExchangeClient } from '../exchange/exchangeClient.ts';
 import type { FxRateService } from '../exchange/fxRateService.ts';
 import type { DemoExecutionEngine } from '../execution/engine.ts';
 import { extractFeatureVectorAt } from '../features/pipeline.ts';
-import { computeIndicatorSeries } from '../indicators/calculations.ts';
+import { computeIndicatorSeriesCached } from '../indicators/cachedIndicators.ts';
 import type { HistoricalBackfillService } from '../market-data/backfill.ts';
 import type { MarketDataEngine } from '../market-data/engine.ts';
 import type { SystemMonitor } from '../monitoring/logger.ts';
@@ -33,9 +34,11 @@ import type { CalibratedPredictionEngine } from '../prediction/calibratedModel.t
 import {
   calculateProfitTargetPlan,
   computeContractGrossPnlUsd,
+  computeContractNotionalUsd,
   roundFixed,
   roundToTick,
 } from '../profit-target/engine.ts';
+import { StrategyResearchEngine } from '../research/strategyResearchEngine.ts';
 import type { RiskEngine } from '../risk/engine.ts';
 
 export interface PreviewTargetResponse {
@@ -58,7 +61,11 @@ export class AutonomousOrchestrator extends EventEmitter {
   private readonly execution: DemoExecutionEngine;
   private readonly analyzer: GeminiMarketAnalyzer;
   private readonly monitor: SystemMonitor;
+  private readonly researchEngine: StrategyResearchEngine;
   private readonly loopIntervalMs: number;
+  private readonly ownerUid: string | null;
+  private readonly exchangeId: string;
+  private readonly accountId: string | null;
 
   private loopTimer: NodeJS.Timeout | null = null;
   private cycleRunning = false;
@@ -78,6 +85,9 @@ export class AutonomousOrchestrator extends EventEmitter {
     analyzer: GeminiMarketAnalyzer;
     monitor: SystemMonitor;
     loopIntervalMs?: number;
+    ownerUid?: string | null;
+    exchangeId?: string;
+    accountId?: string | null;
   }) {
     super();
     this.store = params.store;
@@ -92,7 +102,11 @@ export class AutonomousOrchestrator extends EventEmitter {
     this.execution = params.execution;
     this.analyzer = params.analyzer;
     this.monitor = params.monitor;
+    this.researchEngine = new StrategyResearchEngine(this.store);
     this.loopIntervalMs = params.loopIntervalMs ?? 10_000;
+    this.ownerUid = params.ownerUid ?? null;
+    this.exchangeId = params.exchangeId ?? DEFAULT_EXCHANGE_ID;
+    this.accountId = params.accountId ?? null;
   }
 
   public getSession(): AutonomousSessionState {
@@ -185,6 +199,71 @@ export class AutonomousOrchestrator extends EventEmitter {
     this.logActivity('WARN', 'Attempt Rejected (Not Counted)', reason, symbol);
   }
 
+  private async resolveVerifiedFxRate(fallback?: number): Promise<{ rate: number; verified: boolean }> {
+    const session = this.getSession();
+    const fxQuote = await this.fxService.getUsdToInrRate().catch(() => null);
+    if (fxQuote && fxQuote.verified && !fxQuote.isStale && fxQuote.rate > 0) {
+      return { rate: fxQuote.rate, verified: true };
+    }
+    const candidate =
+      (fallback && fallback > 0 ? fallback : undefined) ??
+      session.activeTrade?.fxRateUsdToInr ??
+      session.lastTargetPlan?.fxRateUsdToInr ??
+      0;
+    return { rate: candidate, verified: false };
+  }
+
+  private deriveRecoveryBrackets(symbol: string, side: 'long' | 'short', refPrice: number): {
+    sl: number;
+    tp: number;
+  } {
+    const product = this.marketData.getProduct(symbol);
+    const tick = product?.tickSize && product.tickSize > 0 ? product.tickSize : 0.01;
+    const candles = this.marketData.getConfirmedCandles(symbol, '15m', 60);
+    const ind = candles.length >= 20 ? computeIndicatorSeriesCached(symbol, '15m', candles) : [];
+    const atr14 = ind.length > 0 ? ind[ind.length - 1]?.atr14 : null;
+    const slDist =
+      atr14 && atr14 > 0 ? Math.max(atr14 * 1.6, refPrice * 0.005) : refPrice * 0.01;
+    const tpDist = Math.max(slDist * 1.5, refPrice * 0.008);
+
+    const rawSl = side === 'long' ? refPrice - slDist : refPrice + slDist;
+    const rawTp = side === 'long' ? refPrice + tpDist : Math.max(tick, refPrice - tpDist);
+    return {
+      sl: roundToTick(Math.max(tick, rawSl), tick),
+      tp: roundToTick(Math.max(tick, rawTp), tick),
+    };
+  }
+
+  private findMatchingCloseFill(
+    fills: Array<Record<string, unknown>>,
+    tracker: ActiveAutonomousTradeTracker
+  ): Record<string, unknown> | undefined {
+    const symbol = tracker.symbol.toUpperCase();
+    const openedMs = new Date(tracker.openedAt).getTime();
+    return fills.find((f) => {
+      const fillSym = String(f.product_symbol ?? f.symbol ?? '').toUpperCase();
+      if (fillSym && fillSym !== symbol) return false;
+      const fillOrderId = f.order_id !== undefined ? String(f.order_id) : '';
+      const fillClientId = f.client_order_id !== undefined ? String(f.client_order_id) : '';
+      if (fillOrderId && fillOrderId === tracker.entryOrderId) return false;
+      if (fillClientId && fillClientId === tracker.entryClientOrderId) return false;
+
+      const rawTs = f.created_at ?? f.timestamp;
+      if (rawTs !== undefined && rawTs !== null) {
+        const tsMs =
+          typeof rawTs === 'number'
+            ? rawTs > 1e12
+              ? rawTs
+              : rawTs * 1000
+            : new Date(String(rawTs)).getTime();
+        if (Number.isFinite(tsMs) && Number.isFinite(openedMs) && tsMs < openedMs - 5000) {
+          return false;
+        }
+      }
+      return fillSym === symbol;
+    });
+  }
+
   private computeTradeRealizedCostsAndPnl(params: {
     symbol: string;
     side: 'long' | 'short';
@@ -226,15 +305,27 @@ export class AutonomousOrchestrator extends EventEmitter {
         : rawGross;
 
     const feesPaidUsd = Math.max(0, params.entryFeesUsd + params.exitFeesUsd);
-    const exitNotional = params.quantity * cv * params.exitPrice;
+    const exitNotional = product && product.contractValue > 0
+      ? computeContractNotionalUsd({
+          contractType: product.contractType,
+          settlingAsset: product.settlingAsset,
+          underlyingAsset: product.underlyingAsset,
+          contractValue: product.contractValue,
+          quantity: params.quantity,
+          price: params.exitPrice,
+        })
+      : params.quantity * cv * params.exitPrice;
+
     const slippagePaidUsd = exitNotional * ((params.slippageBps ?? 2) / 10000);
     const durationHours = Math.max(0, (Date.now() - new Date(params.openedAt).getTime()) / 3_600_000);
     const ticker = this.marketData.getTicker(params.symbol);
-    const fundingRate = Math.abs(ticker?.fundingRate ?? 0.0001);
-    const fundingPaidUsd = exitNotional * fundingRate * (durationHours / 8);
+    const rawFundingRate = ticker?.fundingRate ?? 0;
+    // Positive fundingRate: longs pay (+cost), shorts receive (-cost)
+    const signedFundingFactor = params.side === 'long' ? rawFundingRate : -rawFundingRate;
+    const fundingPaidUsd = exitNotional * signedFundingFactor * (durationHours / 8);
 
     const netPnlUsd = grossPnlUsd - feesPaidUsd - fundingPaidUsd;
-    const netPnlInr = netPnlUsd * params.fxRate;
+    const netPnlInr = params.fxRate > 0 ? netPnlUsd * params.fxRate : 0;
 
     return {
       grossPnlUsd: roundFixed(grossPnlUsd, 4),
@@ -262,9 +353,7 @@ export class AutonomousOrchestrator extends EventEmitter {
       Math.round((new Date(closedAt).getTime() - new Date(params.activeTrade.openedAt).getTime()) / 1000)
     );
 
-    const fxQuote = await this.fxService.getUsdToInrRate().catch(() => null);
-    const fxRate =
-      fxQuote && fxQuote.verified && fxQuote.rate > 0 ? fxQuote.rate : params.activeTrade.fxRateUsdToInr;
+    const { rate: fxRate } = await this.resolveVerifiedFxRate(params.activeTrade.fxRateUsdToInr);
 
     const pnl = this.computeTradeRealizedCostsAndPnl({
       symbol: params.activeTrade.symbol,
@@ -279,9 +368,14 @@ export class AutonomousOrchestrator extends EventEmitter {
       exchangeRealizedPnlUsd: params.exchangeRealizedPnlUsd,
     });
 
+    const targetInr = session.config.targetNetProfitInr;
+    const targetMet = targetInr > 0 && pnl.netPnlInr >= targetInr;
+
     const record: ClosedTradeRecord = {
       id: params.activeTrade.tradeId,
       sessionId: session.sessionId || 'recovered',
+      exchangeId: session.exchangeId || session.config.exchangeId || this.exchangeId,
+      accountId: session.accountId || session.config.accountId || this.accountId || undefined,
       symbol: params.activeTrade.symbol,
       side: params.activeTrade.side,
       quantity: params.activeTrade.quantity,
@@ -291,6 +385,8 @@ export class AutonomousOrchestrator extends EventEmitter {
       exitPrice: params.exitPrice,
       predictedProfitInr: params.activeTrade.predictedProfitInr,
       expectedProfitInr: params.activeTrade.expectedNetProfitInr,
+      targetNetProfitInr: targetInr,
+      targetMet,
       realizedGrossPnlUsd: pnl.grossPnlUsd,
       feesPaidUsd: pnl.feesPaidUsd,
       slippagePaidUsd: pnl.slippagePaidUsd,
@@ -300,6 +396,11 @@ export class AutonomousOrchestrator extends EventEmitter {
       fxRateUsdToInr: fxRate,
       exitReason: params.exitReason,
       strategyId: params.activeTrade.strategyId,
+      regimeAtEntry: params.activeTrade.regimeAtEntry,
+      modelVersionAtEntry: params.activeTrade.modelVersionAtEntry,
+      calibratedProbAtEntry: params.activeTrade.calibratedProbAtEntry,
+      implementationShortfallBps: params.activeTrade.implementationShortfallBps,
+      orderTypeUsed: params.activeTrade.orderTypeUsed,
       openedAt: params.activeTrade.openedAt,
       closedAt,
       durationSeconds,
@@ -307,11 +408,13 @@ export class AutonomousOrchestrator extends EventEmitter {
     };
 
     this.store.addClosedTrade(record);
+    this.researchEngine.recordPostTradeAttribution(record);
     this.emit('trade_closed', record);
 
     const won = record.realizedNetPnlUsd > 0;
     const completedTradesCount = session.completedTradesCount + 1;
     const winningTradesCount = session.winningTradesCount + (won ? 1 : 0);
+    const targetMetTradesCount = (session.targetMetTradesCount ?? 0) + (targetMet ? 1 : 0);
     const losingTradesCount = session.losingTradesCount + (won ? 0 : 1);
     const consecutiveLosses = won ? 0 : session.consecutiveLosses + 1;
 
@@ -319,6 +422,7 @@ export class AutonomousOrchestrator extends EventEmitter {
       {
         completedTradesCount,
         winningTradesCount,
+        targetMetTradesCount,
         losingTradesCount,
         consecutiveLosses,
         realizedGrossPnlUsd: roundFixed(session.realizedGrossPnlUsd + record.realizedGrossPnlUsd, 4),
@@ -334,7 +438,7 @@ export class AutonomousOrchestrator extends EventEmitter {
     this.logActivity(
       won ? 'SUCCESS' : 'WARN',
       `Trade Closed (${record.exitReason})`,
-      `${record.symbol} ${record.side.toUpperCase()} x${record.quantity} @ $${record.exitPrice.toFixed(2)} | Net: $${record.realizedNetPnlUsd.toFixed(3)} (₹${record.realizedNetPnlInr.toFixed(2)})`,
+      `${record.symbol} ${record.side.toUpperCase()} x${record.quantity} @ $${record.exitPrice.toFixed(2)} | Net: $${record.realizedNetPnlUsd.toFixed(3)} (₹${record.realizedNetPnlInr.toFixed(2)}) | Target ${targetMet ? 'MET' : 'MISSED'}`,
       record.symbol
     );
 
@@ -355,8 +459,9 @@ export class AutonomousOrchestrator extends EventEmitter {
       'EXIT_PENDING',
       'RECONCILING',
     ];
+    const pauseSupervising = session.state === 'PAUSED' && Boolean(session.activeTrade);
 
-    if (!activeStates.includes(session.state)) {
+    if (!activeStates.includes(session.state) && !pauseSupervising) {
       this.exchange.setDemoExecutionEnabled(false);
       return session;
     }
@@ -389,7 +494,10 @@ export class AutonomousOrchestrator extends EventEmitter {
       return this.transition(
         'PAUSED',
         'Recovery paused: Delta India Testnet private account connectivity could not be verified.',
-        { waitingReason: diag.message },
+        {
+          isPauseSupervisingPosition: false,
+          waitingReason: diag.message,
+        },
         true
       );
     }
@@ -404,36 +512,66 @@ export class AutonomousOrchestrator extends EventEmitter {
     if (matchingPos) {
       this.exchange.setDemoExecutionEnabled(true);
       const tracked = session.activeTrade;
-      const ticker = this.marketData.getTicker(matchingPos.symbol);
-      const refPrice = ticker?.markPrice || matchingPos.markPrice || matchingPos.entryPrice;
-      const defaultSl =
-        matchingPos.side === 'long' ? refPrice * 0.99 : refPrice * 1.01;
-      const defaultTp =
-        matchingPos.side === 'long' ? refPrice * 1.015 : refPrice * 0.985;
+      let restoredTracker: ActiveAutonomousTradeTracker;
 
-      const restoredTracker: ActiveAutonomousTradeTracker = tracked ?? {
-        tradeId: `trd_rec_${crypto.randomUUID()}`,
-        symbol: matchingPos.symbol,
-        side: matchingPos.side,
-        quantity: matchingPos.size,
-        entryOrderId: 'reconciled_exchange_position',
-        entryClientOrderId: 'reconciled_exchange_position',
-        entryPrice: matchingPos.entryPrice,
-        stopLossPrice: defaultSl,
-        takeProfitPrice: defaultTp,
-        expectedNetProfitUsd: roundFixed(session.config.targetNetProfitInr / 84, 3),
-        expectedNetProfitInr: session.config.targetNetProfitInr,
-        predictedProfitInr: null,
-        fxRateUsdToInr: 84,
-        entryFeesUsd: 0,
-        openedAt: new Date().toISOString(),
-        verifiedOpen: true,
-      };
+      if (tracked) {
+        restoredTracker = {
+          ...tracked,
+          quantity: matchingPos.size,
+          recoveredFromExchange: true,
+        };
+      } else {
+        const ticker = this.marketData.getTicker(matchingPos.symbol);
+        const refPrice = ticker?.markPrice || matchingPos.markPrice || matchingPos.entryPrice;
+        const { sl, tp } = this.deriveRecoveryBrackets(matchingPos.symbol, matchingPos.side, refPrice);
+        const { rate: fxRate } = await this.resolveVerifiedFxRate();
+        const product = this.marketData.getProduct(matchingPos.symbol);
+        const entryNotional =
+          product && product.contractValue > 0
+            ? computeContractNotionalUsd({
+                contractType: product.contractType,
+                settlingAsset: product.settlingAsset,
+                underlyingAsset: product.underlyingAsset,
+                contractValue: product.contractValue,
+                quantity: matchingPos.size,
+                price: matchingPos.entryPrice,
+              })
+            : 0;
+        const estEntryFees = product ? roundFixed(entryNotional * product.takerFeeRate, 6) : 0;
+
+        restoredTracker = {
+          tradeId: `trd_rec_${crypto.randomUUID()}`,
+          symbol: matchingPos.symbol,
+          side: matchingPos.side,
+          quantity: matchingPos.size,
+          entryOrderId: 'reconciled_exchange_position',
+          entryClientOrderId: 'reconciled_exchange_position',
+          entryPrice: matchingPos.entryPrice,
+          stopLossPrice: sl,
+          takeProfitPrice: tp,
+          expectedNetProfitUsd:
+            fxRate > 0 ? roundFixed(session.config.targetNetProfitInr / fxRate, 3) : 0,
+          expectedNetProfitInr: session.config.targetNetProfitInr,
+          predictedProfitInr: null,
+          fxRateUsdToInr: fxRate,
+          entryFeesUsd: estEntryFees,
+          openedAt: new Date().toISOString(),
+          verifiedOpen: true,
+          protectionMode: 'server_supervised_reduce_only',
+          recoveredFromExchange: true,
+        };
+      }
 
       const nextState = this.transition(
-        'POSITION_OPEN',
+        pauseSupervising ? 'PAUSED' : 'POSITION_OPEN',
         `Recovered open ${matchingPos.side.toUpperCase()} position on ${matchingPos.symbol} (x${matchingPos.size}); resuming SL/TP protection.`,
-        { activeTrade: restoredTracker, waitingReason: 'Monitoring recovered open position.' },
+        {
+          activeTrade: restoredTracker,
+          isPauseSupervisingPosition: pauseSupervising,
+          waitingReason: pauseSupervising
+            ? 'Paused (no new entries) while supervising recovered SL/TP protection.'
+            : 'Monitoring recovered open position.',
+        },
         true
       );
       this.startLoop();
@@ -441,10 +579,8 @@ export class AutonomousOrchestrator extends EventEmitter {
     }
 
     if (session.activeTrade) {
-      const fills = await this.exchange.orders.fetchFills(30).catch(() => []);
-      const closeFill = fills.find(
-        (f) => String(f.product_symbol ?? f.symbol ?? '').toUpperCase() === session.activeTrade!.symbol
-      );
+      const fills = await this.exchange.orders.fetchFills(40).catch(() => []);
+      const closeFill = this.findMatchingCloseFill(fills, session.activeTrade);
       const ticker = this.marketData.getTicker(session.activeTrade.symbol);
       const exitPrice =
         Number(closeFill?.price ?? 0) || ticker?.markPrice || session.activeTrade.entryPrice;
@@ -469,7 +605,11 @@ export class AutonomousOrchestrator extends EventEmitter {
       return this.transition(
         'STOPPED',
         `Recovery complete: session reached ${updated.completedTradesCount}/${updated.config.maxTrades} trades.`,
-        { stoppedAt: new Date().toISOString(), waitingReason: 'Session trade limit reached.' },
+        {
+          isPauseSupervisingPosition: false,
+          stoppedAt: new Date().toISOString(),
+          waitingReason: 'Session trade limit reached.',
+        },
         true
       );
     }
@@ -477,7 +617,10 @@ export class AutonomousOrchestrator extends EventEmitter {
     return this.transition(
       'PAUSED',
       'Recovered safely from restart with no duplicate orders. Press Start to resume.',
-      { waitingReason: 'Paused safely after restart reconciliation.' },
+      {
+        isPauseSupervisingPosition: false,
+        waitingReason: 'Paused safely after restart reconciliation.',
+      },
       true
     );
   }
@@ -493,7 +636,6 @@ export class AutonomousOrchestrator extends EventEmitter {
     const effRisk = this.riskEngine.getAutonomousEffectiveConfig();
     const leverage = Math.min(effRisk.maxLeverage, Math.max(1, input.leverage ?? 1));
 
-    // Ensure basic market data exists for preview
     if (!this.marketData.getProduct(symbol) || !this.marketData.getTicker(symbol)) {
       const [products, tickers] = await Promise.all([
         this.exchange.marketData.fetchProducts().catch(() => []),
@@ -503,24 +645,11 @@ export class AutonomousOrchestrator extends EventEmitter {
       for (const t of tickers) this.marketData.ingestTicker(t);
     }
 
-    const analysis = this.analysisEngine.analyzeSymbol(symbol, effRisk);
-    const product = this.marketData.getProduct(symbol) ?? {
-      id: 0,
-      symbol,
-      description: symbol,
-      contractType: 'perpetual_futures',
-      settlingAsset: 'USD',
-      quotingAsset: 'USD',
-      underlyingAsset: symbol.replace(/USD.*$/, ''),
-      tickSize: 0.5,
-      contractValue: 0.001,
-      initialMargin: 1,
-      maintenanceMargin: 0.5,
-      makerFeeRate: 0.0002,
-      takerFeeRate: 0.0005,
-      state: 'live',
-    };
-
+    const analysis = this.analysisEngine.analyzeSymbol(symbol, effRisk, {
+      fxRateUsdToInr: fxQuote.rate,
+      targetNetProfitInr: input.targetNetProfitInr,
+    });
+    const product = this.marketData.getProduct(symbol);
     const ticker = this.marketData.getTicker(symbol);
     const entryPrice = analysis.entryPrice ?? ticker?.markPrice ?? ticker?.lastPrice ?? 0;
     const side: 'buy' | 'sell' =
@@ -531,19 +660,20 @@ export class AutonomousOrchestrator extends EventEmitter {
           : input.side ?? 'buy';
 
     const candles15m = this.marketData.getConfirmedCandles(symbol, '15m', 200);
-    const ind15m = candles15m.length >= 20 ? computeIndicatorSeries(candles15m) : [];
+    const ind15m = candles15m.length >= 20 ? computeIndicatorSeriesCached(symbol, '15m', candles15m) : [];
     const lastInd = ind15m.length > 0 ? ind15m[ind15m.length - 1] : null;
-    const atr14 = lastInd?.atr14 ?? (entryPrice > 0 ? entryPrice * 0.008 : 10);
+    const atr14 = lastInd?.atr14 ?? (entryPrice > 0 ? entryPrice * 0.008 : 0);
 
+    const tickSize = product && product.tickSize > 0 ? product.tickSize : 0.01;
     const slDistance =
       analysis.stopLoss && entryPrice > 0
         ? Math.abs(entryPrice - analysis.stopLoss)
         : Math.max(atr14 * 1.6, entryPrice * 0.004);
     const stopLossPrice =
-      entryPrice > 0
+      entryPrice > 0 && slDistance > 0
         ? roundToTick(
-            side === 'buy' ? entryPrice - slDistance : entryPrice + slDistance,
-            product.tickSize
+            side === 'buy' ? Math.max(tickSize, entryPrice - slDistance) : entryPrice + slDistance,
+            tickSize
           )
         : 0;
 
@@ -551,12 +681,13 @@ export class AutonomousOrchestrator extends EventEmitter {
     const equityUsd = portfolio.totalEquity ?? 1000;
     const availableUsd = portfolio.availableBalance ?? 1000;
 
+    // Never fabricate a fallback ProductSpec — calculateProfitTargetPlan explicitly fails closed if missing
     const plan = calculateProfitTargetPlan({
       symbol,
       side,
       targetNetProfitInr: input.targetNetProfitInr,
       fxQuote,
-      product,
+      product: product as ProductSpec,
       entryPrice,
       stopLossPrice,
       accountEquityUsd: equityUsd,
@@ -568,7 +699,7 @@ export class AutonomousOrchestrator extends EventEmitter {
       orderBook: this.marketData.getOrderBook(symbol),
       orderBookDepth: this.marketData.getOrderBookDepth(symbol),
       atr14,
-      fundingRatePer8h: ticker?.fundingRate ?? 0.0001,
+      fundingRatePer8h: ticker?.fundingRate ?? 0,
     });
 
     let prediction: CalibratedPredictionResult | null = null;
@@ -588,6 +719,8 @@ export class AutonomousOrchestrator extends EventEmitter {
   }
 
   public async startSession(input: {
+    exchangeId?: string;
+    accountId?: string;
     symbol: string;
     targetNetProfitInr: number;
     maxTrades: number;
@@ -614,7 +747,11 @@ export class AutonomousOrchestrator extends EventEmitter {
     }
 
     const effRisk = this.riskEngine.getAutonomousEffectiveConfig();
+    const resolvedExchangeId = input.exchangeId || this.exchangeId || DEFAULT_EXCHANGE_ID;
+    const resolvedAccountId = input.accountId || this.accountId || undefined;
     const config: AutonomousSessionConfig = {
+      exchangeId: resolvedExchangeId,
+      accountId: resolvedAccountId,
       symbol: input.symbol.toUpperCase(),
       targetNetProfitInr: input.targetNetProfitInr,
       maxTrades: input.maxTrades,
@@ -630,12 +767,16 @@ export class AutonomousOrchestrator extends EventEmitter {
       `Initializing autonomous DEMO session for ${config.symbol} (Target ₹${config.targetNetProfitInr}/trade, Max ${config.maxTrades} trades)...`,
       {
         sessionId,
+        ownerUid: this.ownerUid,
+        exchangeId: resolvedExchangeId,
+        accountId: resolvedAccountId ?? null,
         config,
         tradingMode: 'DEMO',
         startedAt: nowIso,
         stoppedAt: null,
         completedTradesCount: 0,
         winningTradesCount: 0,
+        targetMetTradesCount: 0,
         losingTradesCount: 0,
         rejectedAttemptsCount: 0,
         consecutiveLosses: 0,
@@ -644,6 +785,9 @@ export class AutonomousOrchestrator extends EventEmitter {
         realizedNetPnlInr: 0,
         totalFeesPaidUsd: 0,
         maxDrawdownPct: 0,
+        isPauseSupervisingPosition: false,
+        emergencyFlattenIncomplete: false,
+        remainingOpenPositionsCount: 0,
         activeTrade: null,
         lastRejectedAttempt: null,
         lastTargetPlan: null,
@@ -655,11 +799,11 @@ export class AutonomousOrchestrator extends EventEmitter {
     this.logActivity(
       'INFO',
       'Session Initializing',
-      `Symbol=${config.symbol}, Target=₹${config.targetNetProfitInr}/trade, MaxTrades=${config.maxTrades}, Leverage=${config.leverage}x`,
+      `Exchange=${resolvedExchangeId}, Symbol=${config.symbol}, Target=₹${config.targetNetProfitInr}/trade, MaxTrades=${config.maxTrades}, Leverage=${config.leverage}x`,
       config.symbol
     );
 
-    this.transition('CONNECTING', 'Verifying Delta Exchange India Testnet credentials & FX rate...');
+    this.transition('CONNECTING', 'Verifying Demo account credentials, FX rate & live instrument metadata...');
     const mon = this.monitor.getStatus();
     const diag = await this.exchange.verifyConnectionStatus({
       force: true,
@@ -672,7 +816,7 @@ export class AutonomousOrchestrator extends EventEmitter {
 
     if (!diag.privateAccountApiConnected) {
       this.exchange.setDemoExecutionEnabled(false);
-      const errMsg = diag.message || 'Delta Testnet private account API disconnected.';
+      const errMsg = diag.message || 'Demo private account API disconnected.';
       this.transition('ERROR', errMsg, { waitingReason: errMsg }, true);
       this.logActivity('ERROR', 'Testnet Auth Failed', errMsg, config.symbol);
       throw new Error(errMsg);
@@ -688,6 +832,19 @@ export class AutonomousOrchestrator extends EventEmitter {
       for (const t of tickers) this.marketData.ingestTicker(t);
     }
 
+    const product = this.marketData.getProduct(config.symbol);
+    if (
+      !product ||
+      product.state.toLowerCase() !== 'live' ||
+      product.contractValue <= 0 ||
+      product.tickSize <= 0
+    ) {
+      const msg = `Selected instrument "${config.symbol}" is missing verified live contract metadata on ${resolvedExchangeId}.`;
+      this.transition('ERROR', msg, { waitingReason: msg }, true);
+      this.logActivity('ERROR', 'Invalid Instrument', msg, config.symbol);
+      throw new Error(msg);
+    }
+
     const neededTfs: Timeframe[] = ['15m', '1h', '4h'];
     for (const tf of neededTfs) {
       if (this.marketData.getCandles(config.symbol, tf, 60).length < 40) {
@@ -695,8 +852,7 @@ export class AutonomousOrchestrator extends EventEmitter {
       }
     }
 
-    const product = this.marketData.getProduct(config.symbol);
-    if (product && !this.marketData.getOrderBookDepth(config.symbol)) {
+    if (!this.marketData.getOrderBookDepth(config.symbol)) {
       const depthRes = await this.exchange.marketData
         .fetchOrderBookDepth(config.symbol, product.contractValue)
         .catch(() => null);
@@ -726,7 +882,6 @@ export class AutonomousOrchestrator extends EventEmitter {
       throw new Error(msg);
     }
 
-    // Feasibility check against live account & spread/cost bounds
     const preview = await this.previewTarget({
       symbol: config.symbol,
       targetNetProfitInr: config.targetNetProfitInr,
@@ -780,15 +935,37 @@ export class AutonomousOrchestrator extends EventEmitter {
   }
 
   public async pauseSession(): Promise<AutonomousSessionState> {
-    this.stopLoop();
     const cur = this.getSession();
-    if (!cur.activeTrade) {
-      this.exchange.setDemoExecutionEnabled(false);
+    if (cur.activeTrade) {
+      // Keep the supervision loop active strictly to protect SL/TP on the open trade while halting new entries
+      this.startLoop();
+      const paused = this.transition(
+        'PAUSED',
+        `Paused new entries; continuing server-supervised SL/TP protection for open ${cur.activeTrade.symbol} position.`,
+        {
+          isPauseSupervisingPosition: true,
+          waitingReason: 'Session paused for new entries. Open trade remains protected until SL/TP closes.',
+        },
+        true
+      );
+      this.logActivity(
+        'WARN',
+        'Session Paused (Supervising Open Trade)',
+        `New entries halted; supervising open ${cur.activeTrade.symbol} SL/TP until exit.`,
+        cur.config.symbol
+      );
+      return paused;
     }
+
+    this.stopLoop();
+    this.exchange.setDemoExecutionEnabled(false);
     const paused = this.transition(
       'PAUSED',
       'Autonomous session paused by operator.',
-      { waitingReason: 'Session paused. New entries halted.' },
+      {
+        isPauseSupervisingPosition: false,
+        waitingReason: 'Session paused. New entries halted.',
+      },
       true
     );
     this.logActivity('INFO', 'Session Paused', 'Operator paused autonomous loop.', cur.config.symbol);
@@ -798,6 +975,7 @@ export class AutonomousOrchestrator extends EventEmitter {
   public async stopSession(closeOpenPosition = true): Promise<AutonomousSessionState> {
     this.stopLoop();
     const cur = this.getSession();
+    let closeWarning: string | null = null;
 
     if (closeOpenPosition) {
       await this.portfolio.reconcile().catch(() => undefined);
@@ -816,24 +994,30 @@ export class AutonomousOrchestrator extends EventEmitter {
             strategyId: cur.activeTrade?.strategyId,
             fallbackPrice: openPos.markPrice,
           });
-          const tracker: ActiveAutonomousTradeTracker = cur.activeTrade ?? {
-            tradeId: `trd_man_${crypto.randomUUID()}`,
-            symbol: openPos.symbol,
-            side: openPos.side,
-            quantity: openPos.size,
-            entryOrderId: 'manual_stop',
-            entryClientOrderId: 'manual_stop',
-            entryPrice: openPos.entryPrice,
-            stopLossPrice: openPos.markPrice * 0.99,
-            takeProfitPrice: openPos.markPrice * 1.01,
-            expectedNetProfitUsd: 0,
-            expectedNetProfitInr: cur.config.targetNetProfitInr,
-            predictedProfitInr: null,
-            fxRateUsdToInr: 84,
-            entryFeesUsd: 0,
-            openedAt: new Date().toISOString(),
-            verifiedOpen: true,
-          };
+          let tracker = cur.activeTrade;
+          if (!tracker) {
+            const { rate: fxRate } = await this.resolveVerifiedFxRate();
+            const { sl, tp } = this.deriveRecoveryBrackets(openPos.symbol, openPos.side, openPos.markPrice);
+            tracker = {
+              tradeId: `trd_man_${crypto.randomUUID()}`,
+              symbol: openPos.symbol,
+              side: openPos.side,
+              quantity: openPos.size,
+              entryOrderId: 'manual_stop',
+              entryClientOrderId: 'manual_stop',
+              entryPrice: openPos.entryPrice,
+              stopLossPrice: sl,
+              takeProfitPrice: tp,
+              expectedNetProfitUsd: 0,
+              expectedNetProfitInr: cur.config.targetNetProfitInr,
+              predictedProfitInr: null,
+              fxRateUsdToInr: fxRate,
+              entryFeesUsd: 0,
+              openedAt: new Date().toISOString(),
+              verifiedOpen: true,
+              protectionMode: 'server_supervised_reduce_only',
+            };
+          }
           await this.finalizeClosedTrade({
             activeTrade: tracker,
             exitOrderId: closeRes.order.exchangeOrderId || closeRes.order.id,
@@ -844,24 +1028,32 @@ export class AutonomousOrchestrator extends EventEmitter {
             verifiedByExchange: true,
           });
         } catch (err) {
-          this.logActivity(
-            'ERROR',
-            'Stop Close Warning',
-            err instanceof Error ? err.message : 'Failed to close open position on stop.',
-            openPos.symbol
-          );
+          closeWarning = err instanceof Error ? err.message : 'Failed to close open position on stop.';
+          this.logActivity('ERROR', 'Stop Close Warning', closeWarning, openPos.symbol);
         }
       }
     }
 
+    await this.portfolio.reconcile().catch(() => undefined);
+    const remainingOpen = this.portfolio.getOpenPositions();
     this.exchange.setDemoExecutionEnabled(false);
+
+    const statusMsg = closeWarning
+      ? `Stopped autonomous loop with warning: ${closeWarning} (${remainingOpen.length} position(s) remain open).`
+      : 'Autonomous engine stopped safely.';
+
     const stopped = this.transition(
       'STOPPED',
-      'Autonomous engine stopped safely.',
-      { stoppedAt: new Date().toISOString(), waitingReason: 'Engine stopped by operator.' },
+      statusMsg,
+      {
+        isPauseSupervisingPosition: false,
+        remainingOpenPositionsCount: remainingOpen.length,
+        stoppedAt: new Date().toISOString(),
+        waitingReason: closeWarning || 'Engine stopped by operator.',
+      },
       true
     );
-    this.logActivity('INFO', 'Session Stopped', 'Autonomous session cleanly stopped.', cur.config.symbol);
+    this.logActivity('INFO', 'Session Stopped', statusMsg, cur.config.symbol);
     return stopped;
   }
 
@@ -870,7 +1062,7 @@ export class AutonomousOrchestrator extends EventEmitter {
     this.riskEngine.setKillSwitch(true, reason);
     const cur = this.getSession();
 
-    this.transition('EMERGENCY_STOP', `EMERGENCY STOP: ${reason}`, {}, true);
+    this.transition('EMERGENCY_STOP', `EMERGENCY STOP: ${reason}`, { isPauseSupervisingPosition: false }, true);
     this.logActivity('ERROR', 'EMERGENCY STOP', reason, cur.config.symbol);
 
     // Cancel open orders best-effort
@@ -918,13 +1110,27 @@ export class AutonomousOrchestrator extends EventEmitter {
       }
     }
 
+    // Verify true exchange state after attempting flatten — never report "completed" if positions remain
+    await this.portfolio.reconcile().catch(() => undefined);
+    const remaining = this.portfolio.getOpenPositions();
+    const incomplete = remaining.length > 0;
+
     this.exchange.setDemoExecutionEnabled(false);
+    const finalMsg = incomplete
+      ? `EMERGENCY STOP PARTIAL: Kill switch ACTIVE, but ${remaining.length} open position(s) (${remaining.map((p) => p.symbol).join(', ')}) remain on exchange.`
+      : 'Emergency stop completed cleanly. All open positions closed and kill switch is ACTIVE.';
+
     return this.transition(
       'EMERGENCY_STOP',
-      `Emergency stop completed. Kill switch is ACTIVE.`,
+      finalMsg,
       {
+        isPauseSupervisingPosition: false,
+        emergencyFlattenIncomplete: incomplete,
+        remainingOpenPositionsCount: remaining.length,
         stoppedAt: new Date().toISOString(),
-        waitingReason: 'Emergency Stop active. Reset Risk Kill Switch to trade again.',
+        waitingReason: incomplete
+          ? 'Verify and close remaining open positions directly on exchange before resetting Kill Switch.'
+          : 'Emergency Stop active. Reset Risk Kill Switch to trade again.',
       },
       true
     );
@@ -933,7 +1139,12 @@ export class AutonomousOrchestrator extends EventEmitter {
   public async runCycle(): Promise<AutonomousSessionState> {
     if (this.cycleRunning) return this.getSession();
     const initial = this.getSession();
-    if (initial.state !== 'READY' && initial.state !== 'POSITION_OPEN') {
+    const isPauseSupervising =
+      initial.state === 'PAUSED' &&
+      Boolean(initial.isPauseSupervisingPosition) &&
+      Boolean(initial.activeTrade);
+
+    if (initial.state !== 'READY' && initial.state !== 'POSITION_OPEN' && !isPauseSupervising) {
       return initial;
     }
 
@@ -946,7 +1157,6 @@ export class AutonomousOrchestrator extends EventEmitter {
       const session = this.getSession();
       const symbol = session.config.symbol.toUpperCase();
 
-      // Refresh live ticker if approaching staleness
       if (this.marketData.isSymbolDataStale(symbol, 15_000)) {
         const tickers = await this.exchange.marketData.fetchTickers().catch(() => []);
         for (const t of tickers) {
@@ -978,12 +1188,16 @@ export class AutonomousOrchestrator extends EventEmitter {
         maxDrawdownPct: roundFixed(maxDd, 2),
       });
 
-      // Handle POSITION_OPEN supervision
-      if (session.state === 'POSITION_OPEN' && session.activeTrade) {
+      if ((session.state === 'POSITION_OPEN' || isPauseSupervising) && session.activeTrade) {
         return await this.handleOpenPositionCycle(this.getSession());
       }
 
-      // Otherwise handle READY opportunity scanning & safe execution
+      if (this.getSession().state === 'PAUSED') {
+        this.stopLoop();
+        this.exchange.setDemoExecutionEnabled(false);
+        return this.getSession();
+      }
+
       return await this.handleReadyCycle(this.getSession());
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unexpected autonomous cycle failure';
@@ -1001,11 +1215,8 @@ export class AutonomousOrchestrator extends EventEmitter {
     const openPos = this.portfolio.getOpenPositions().find((p) => p.symbol.toUpperCase() === symbol);
 
     if (!openPos) {
-      // Position already closed externally on exchange
-      const fills = await this.exchange.orders.fetchFills(30).catch(() => []);
-      const closeFill = fills.find(
-        (f) => String(f.product_symbol ?? f.symbol ?? '').toUpperCase() === symbol
-      );
+      const fills = await this.exchange.orders.fetchFills(40).catch(() => []);
+      const closeFill = this.findMatchingCloseFill(fills, tracker);
       const ticker = this.marketData.getTicker(symbol);
       const exitPrice = Number(closeFill?.price ?? 0) || ticker?.markPrice || tracker.entryPrice;
       const exitFees = Math.abs(Number(closeFill?.commission ?? 0) || 0);
@@ -1026,27 +1237,105 @@ export class AutonomousOrchestrator extends EventEmitter {
 
     const ticker = this.marketData.getTicker(symbol);
     const livePrice = ticker?.markPrice || ticker?.lastPrice || openPos.markPrice;
+    const effRisk = this.riskEngine.getAutonomousEffectiveConfig();
+    const product = this.marketData.getProduct(symbol);
+    const tick = product?.tickSize && product.tickSize > 0 ? product.tickSize : 0.01;
+
+    // Active trailing ATR stop management (strictly tightens stop toward profit; NEVER widens risk)
+    let updatedTracker = tracker;
+    const baseSl = tracker.initialStopLossPrice ?? tracker.stopLossPrice;
+    const tpDistance = Math.abs(tracker.takeProfitPrice - tracker.entryPrice);
+    const favorablePeak =
+      tracker.side === 'long'
+        ? Math.max(tracker.highestFavorablePrice ?? tracker.entryPrice, livePrice)
+        : Math.min(tracker.highestFavorablePrice ?? tracker.entryPrice, livePrice);
+
+    const favorableMove =
+      tracker.side === 'long'
+        ? favorablePeak - tracker.entryPrice
+        : tracker.entryPrice - favorablePeak;
+
+    if (tpDistance > 0 && favorableMove >= tpDistance * 0.52) {
+      const candles15m = this.marketData.getConfirmedCandles(symbol, '15m', 60);
+      const ind15m = candles15m.length >= 20 ? computeIndicatorSeriesCached(symbol, '15m', candles15m) : [];
+      const atr14 = ind15m.length > 0 ? ind15m[ind15m.length - 1]?.atr14 : null;
+      const trailOffset = atr14 && atr14 > 0 ? atr14 * 1.05 : Math.abs(tracker.entryPrice - baseSl) * 0.65;
+      const candidateSl =
+        tracker.side === 'long'
+          ? roundToTick(Math.max(tracker.entryPrice + tick, favorablePeak - trailOffset), tick)
+          : roundToTick(Math.max(tick, Math.min(tracker.entryPrice - tick, favorablePeak + trailOffset)), tick);
+
+      const tightened =
+        tracker.side === 'long'
+          ? candidateSl > tracker.stopLossPrice && candidateSl < livePrice
+          : candidateSl < tracker.stopLossPrice && candidateSl > livePrice;
+
+      if (tightened) {
+        updatedTracker = {
+          ...tracker,
+          initialStopLossPrice: baseSl,
+          highestFavorablePrice: favorablePeak,
+          stopLossPrice: candidateSl,
+          trailingActivated: true,
+        };
+        this.updateSession({ activeTrade: updatedTracker });
+      } else if (favorablePeak !== tracker.highestFavorablePrice) {
+        updatedTracker = { ...tracker, highestFavorablePrice: favorablePeak };
+        this.updateSession({ activeTrade: updatedTracker });
+      }
+    }
 
     const hitSl =
-      tracker.side === 'long'
-        ? livePrice <= tracker.stopLossPrice
-        : livePrice >= tracker.stopLossPrice;
+      updatedTracker.side === 'long'
+        ? livePrice <= updatedTracker.stopLossPrice
+        : livePrice >= updatedTracker.stopLossPrice;
     const hitTp =
-      tracker.side === 'long'
-        ? livePrice >= tracker.takeProfitPrice
-        : livePrice <= tracker.takeProfitPrice;
+      updatedTracker.side === 'long'
+        ? livePrice >= updatedTracker.takeProfitPrice
+        : livePrice <= updatedTracker.takeProfitPrice;
 
-    if (!hitSl && !hitTp) {
+    // Time-based stagnation exit & microstructure shock exit
+    const elapsedMinutes = Math.max(0, (Date.now() - new Date(updatedTracker.openedAt).getTime()) / 60_000);
+    const maxHoldMinutes = updatedTracker.maxHoldMinutes ?? 240;
+    const priceProgressPct =
+      updatedTracker.entryPrice > 0
+        ? ((updatedTracker.side === 'long' ? livePrice - updatedTracker.entryPrice : updatedTracker.entryPrice - livePrice) /
+            updatedTracker.entryPrice) *
+          100
+        : 0;
+    const hitTimeExit = !hitSl && !hitTp && elapsedMinutes >= maxHoldMinutes && Math.abs(priceProgressPct) < 0.25;
+
+    const micro = this.marketData.getMicrostructureAnalysis(symbol, effRisk.maxSpreadPct);
+    const hitVolatilityExit =
+      !hitSl &&
+      !hitTp &&
+      !hitTimeExit &&
+      priceProgressPct < -0.15 &&
+      (micro.abnormalSpread || micro.suddenLiquidityWithdrawal);
+
+    if (!hitSl && !hitTp && !hitTimeExit && !hitVolatilityExit) {
       return this.updateSession({
-        statusMessage: `Monitoring open ${tracker.side.toUpperCase()} ${symbol} x${tracker.quantity} @ $${livePrice.toFixed(2)} (SL $${tracker.stopLossPrice.toFixed(2)} | TP $${tracker.takeProfitPrice.toFixed(2)})`,
-        waitingReason: `Holding position until Take-Profit ($${tracker.takeProfitPrice.toFixed(2)}) or Stop-Loss ($${tracker.stopLossPrice.toFixed(2)}).`,
+        statusMessage: `Monitoring open ${updatedTracker.side.toUpperCase()} ${symbol} x${updatedTracker.quantity} @ $${livePrice.toFixed(2)} (SL $${updatedTracker.stopLossPrice.toFixed(2)}${updatedTracker.trailingActivated ? ' [TRAIL]' : ''} | TP $${updatedTracker.takeProfitPrice.toFixed(2)})`,
+        waitingReason: session.isPauseSupervisingPosition
+          ? `Paused for new entries; protecting position until TP ($${updatedTracker.takeProfitPrice.toFixed(2)}) or SL ($${updatedTracker.stopLossPrice.toFixed(2)}).`
+          : `Holding position until Take-Profit ($${updatedTracker.takeProfitPrice.toFixed(2)}) or Stop-Loss ($${updatedTracker.stopLossPrice.toFixed(2)}).`,
       });
     }
 
-    const exitReason: ClosedTradeRecord['exitReason'] = hitSl ? 'stop_loss' : 'take_profit';
+    const exitReason: ClosedTradeRecord['exitReason'] = hitSl
+      ? updatedTracker.trailingActivated
+        ? 'trailing_stop'
+        : 'stop_loss'
+      : hitTp
+        ? 'take_profit'
+        : hitTimeExit
+          ? 'time_exit'
+          : 'volatility_exit';
+    const wasPauseSupervising = Boolean(session.isPauseSupervisingPosition);
     this.transition(
       'EXIT_PENDING',
-      `${exitReason === 'take_profit' ? 'Take-Profit' : 'Stop-Loss'} triggered at $${livePrice.toFixed(2)}; closing ${symbol}...`
+      `${exitReason.replace(/_/g, ' ').toUpperCase()} triggered at $${livePrice.toFixed(2)}; closing ${symbol}...`,
+      { isPauseSupervisingPosition: wasPauseSupervising }
     );
 
     const closeRes = await this.execution.closePositionSafely({
@@ -1059,7 +1348,7 @@ export class AutonomousOrchestrator extends EventEmitter {
     });
 
     await this.finalizeClosedTrade({
-      activeTrade: tracker,
+      activeTrade: updatedTracker,
       exitOrderId: closeRes.order.exchangeOrderId || closeRes.order.id,
       exitPrice: closeRes.exitPrice,
       exitFeesUsd: closeRes.feesUsd,
@@ -1077,6 +1366,20 @@ export class AutonomousOrchestrator extends EventEmitter {
     const equity = this.portfolio.getSummary().totalEquity ?? s.startEquityUsd ?? 1000;
     const dailyLossPct = s.realizedNetPnlUsd < 0 && equity > 0 ? (Math.abs(s.realizedNetPnlUsd) / equity) * 100 : 0;
 
+    if (s.state === 'PAUSED' || s.isPauseSupervisingPosition) {
+      this.stopLoop();
+      this.exchange.setDemoExecutionEnabled(false);
+      return this.transition(
+        'PAUSED',
+        `Open position closed cleanly; session remains PAUSED (${s.completedTradesCount}/${s.config.maxTrades} trades completed).`,
+        {
+          isPauseSupervisingPosition: false,
+          waitingReason: 'Paused safely after open trade closure.',
+        },
+        true
+      );
+    }
+
     if (s.completedTradesCount >= s.config.maxTrades) {
       this.stopLoop();
       this.exchange.setDemoExecutionEnabled(false);
@@ -1088,7 +1391,7 @@ export class AutonomousOrchestrator extends EventEmitter {
       );
       return this.transition(
         'STOPPED',
-        `Completed session target limit (${s.completedTradesCount}/${s.config.maxTrades} trades).`,
+        `Completed session trade limit (${s.completedTradesCount}/${s.config.maxTrades} trades).`,
         { stoppedAt: new Date().toISOString(), waitingReason: 'Maximum session trades completed.' },
         true
       );
@@ -1134,8 +1437,8 @@ export class AutonomousOrchestrator extends EventEmitter {
       if (existing) {
         const ticker = this.marketData.getTicker(symbol);
         const ref = ticker?.markPrice || existing.markPrice || existing.entryPrice;
-        const sl = existing.side === 'long' ? ref * 0.99 : ref * 1.01;
-        const tp = existing.side === 'long' ? ref * 1.015 : ref * 0.985;
+        const { sl, tp } = this.deriveRecoveryBrackets(symbol, existing.side, ref);
+        const { rate: fxRate } = await this.resolveVerifiedFxRate();
         return this.transition(
           'POSITION_OPEN',
           `Attached monitor to open ${existing.symbol} position.`,
@@ -1150,13 +1453,16 @@ export class AutonomousOrchestrator extends EventEmitter {
               entryPrice: existing.entryPrice,
               stopLossPrice: sl,
               takeProfitPrice: tp,
-              expectedNetProfitUsd: roundFixed(session.config.targetNetProfitInr / 84, 3),
+              expectedNetProfitUsd:
+                fxRate > 0 ? roundFixed(session.config.targetNetProfitInr / fxRate, 3) : 0,
               expectedNetProfitInr: session.config.targetNetProfitInr,
               predictedProfitInr: null,
-              fxRateUsdToInr: 84,
+              fxRateUsdToInr: fxRate,
               entryFeesUsd: 0,
               openedAt: new Date().toISOString(),
               verifiedOpen: true,
+              protectionMode: 'server_supervised_reduce_only',
+              recoveredFromExchange: true,
             },
           },
           true
@@ -1167,14 +1473,29 @@ export class AutonomousOrchestrator extends EventEmitter {
     }
 
     const portfolio = this.portfolio.getSummary();
-    if (portfolio.reconciliationDiscrepancies.length > 0 && portfolio.reconciliationDiscrepancies.some((d) => d.includes('error') || d.includes('AUTH'))) {
+    if (
+      portfolio.reconciliationDiscrepancies.length > 0 &&
+      portfolio.reconciliationDiscrepancies.some((d) => d.includes('error') || d.includes('AUTH'))
+    ) {
       const msg = `Paused entries pending clean exchange reconciliation: ${portfolio.reconciliationDiscrepancies[0]}`;
       return this.updateSession({ waitingReason: msg, statusMessage: msg });
     }
 
+    const fxQuote = await this.fxService.getUsdToInrRate();
+    if (!fxQuote.verified || fxQuote.isStale) {
+      const reason = fxQuote.warning || 'Verified USD/INR FX quote unavailable; holding entries safely.';
+      return this.transition('READY', `Waiting on verified FX rate (${symbol})`, { waitingReason: reason });
+    }
+
     this.transition('ANALYSING', `Analysing multi-timeframe structure & liquidity on ${symbol}...`);
-    const analysis = this.analysisEngine.analyzeSymbol(symbol, effRisk);
-    this.updateSession({ lastAnalysis: analysis });
+    const analysis = this.analysisEngine.analyzeSymbol(symbol, effRisk, {
+      fxRateUsdToInr: fxQuote.rate,
+      targetNetProfitInr: session.config.targetNetProfitInr,
+    });
+    this.updateSession({
+      lastAnalysis: analysis,
+      lastOpportunity: analysis.opportunity ?? null,
+    });
 
     if (analysis.decision === 'WAIT' || analysis.decision === 'NO_TRADE') {
       if (this.lastWaitLogKey !== analysis.waitingReason) {
@@ -1195,17 +1516,26 @@ export class AutonomousOrchestrator extends EventEmitter {
       `${analysis.decision} opportunity on ${symbol} via ${analysis.selectedStrategyName || 'strategy'}`
     );
 
-    const fxQuote = await this.fxService.getUsdToInrRate();
     const product = this.marketData.getProduct(symbol);
     const ticker = this.marketData.getTicker(symbol);
-    if (!product || !ticker || !analysis.entryPrice || !analysis.stopLoss) {
-      this.recordRejectedAttempt('Missing product spec, live ticker, or valid stop-loss for target calculation.', symbol);
+    if (
+      !product ||
+      product.state.toLowerCase() !== 'live' ||
+      product.contractValue <= 0 ||
+      product.tickSize <= 0 ||
+      !ticker ||
+      !analysis.entryPrice ||
+      !analysis.stopLoss
+    ) {
+      this.recordRejectedAttempt('Missing verified product spec, live ticker, or valid stop-loss for target calculation.', symbol);
       return this.transition('READY', `Monitoring ${symbol}`);
     }
 
     const candles15m = this.marketData.getConfirmedCandles(symbol, '15m', 250);
-    const ind15m = candles15m.length >= 20 ? computeIndicatorSeries(candles15m) : [];
+    const ind15m = candles15m.length >= 20 ? computeIndicatorSeriesCached(symbol, '15m', candles15m) : [];
     const lastInd = ind15m.length > 0 ? ind15m[ind15m.length - 1] : null;
+    const preferredOrderType: 'market_order' | 'limit_order' =
+      analysis.opportunity?.recommendedOrderType === 'limit_order' ? 'limit_order' : 'market_order';
 
     const plan = calculateProfitTargetPlan({
       symbol,
@@ -1220,11 +1550,11 @@ export class AutonomousOrchestrator extends EventEmitter {
       currentExposureUsd: portfolio.totalExposureUsd,
       leverage: session.config.leverage,
       riskConfig: effRisk,
-      orderType: 'market_order',
+      orderType: preferredOrderType,
       orderBook: this.marketData.getOrderBook(symbol),
       orderBookDepth: this.marketData.getOrderBookDepth(symbol),
       atr14: lastInd?.atr14,
-      fundingRatePer8h: ticker.fundingRate ?? 0.0001,
+      fundingRatePer8h: ticker.fundingRate ?? 0,
     });
     this.updateSession({ lastTargetPlan: plan });
 
@@ -1233,7 +1563,7 @@ export class AutonomousOrchestrator extends EventEmitter {
       return this.transition('READY', `Monitoring ${symbol} (setup infeasible for safe target)`);
     }
 
-    // Calibrated ML confirmation (deterministic-first, bounded confidence)
+    // Calibrated ML confirmation (non-bypassable approval gate)
     const prediction = this.predictionEngine.predictSetup({
       symbol,
       timeframe: '15m',
@@ -1245,9 +1575,10 @@ export class AutonomousOrchestrator extends EventEmitter {
     });
     this.updateSession({ lastPrediction: prediction });
 
-    if (!prediction.insufficientData && prediction.brierScore <= 0.29 && prediction.tpBeforeSlProbability < 0.28) {
+    if (!prediction.approved) {
       this.recordRejectedAttempt(
-        `Calibrated probability of hitting TP before SL (${(prediction.tpBeforeSlProbability * 100).toFixed(1)}%) below safety threshold (28%).`,
+        prediction.rejectionReason ||
+          `Calibrated prediction rejected setup (prob=${(prediction.tpBeforeSlProbability * 100).toFixed(1)}%).`,
         symbol
       );
       return this.transition('READY', `Monitoring ${symbol}`);
@@ -1281,18 +1612,26 @@ export class AutonomousOrchestrator extends EventEmitter {
       }
     }
 
-    // Risk Validation + Safe Order Execution
     this.transition('RISK_VALIDATION', `Validating ${side.toUpperCase()} ${plan.quantity} ${symbol} against 12 risk gates...`);
     const clientOrderId = `apx_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
-    this.transition('ORDER_PENDING', `Submitting DEMO market order (${side.toUpperCase()} x${plan.quantity} ${symbol})...`);
+    const limitPrice =
+      preferredOrderType === 'limit_order' && analysis.opportunity?.recommendedEntryPrice
+        ? roundToTick(analysis.opportunity.recommendedEntryPrice, product.tickSize)
+        : undefined;
+
+    this.transition(
+      'ORDER_PENDING',
+      `Submitting DEMO ${preferredOrderType === 'limit_order' ? 'limit' : 'market'} order (${side.toUpperCase()} x${plan.quantity} ${symbol})...`
+    );
     let execResult;
     try {
       execResult = await this.execution.submitDemoOrder({
         clientOrderId,
         symbol,
         side,
-        orderType: 'market_order',
+        orderType: preferredOrderType,
+        limitPrice,
         size: plan.quantity,
         stopLoss: plan.stopLossPrice,
         takeProfit: plan.takeProfitPrice,
@@ -1301,8 +1640,12 @@ export class AutonomousOrchestrator extends EventEmitter {
         autonomousMode: true,
         profitTargetPlan: plan,
         sessionDailyPnlUsd: session.realizedNetPnlUsd,
-        waitForTerminalMs: 3500,
+        waitForTerminalMs: preferredOrderType === 'limit_order' ? 2500 : 3500,
         cancelOnTimeout: true,
+        expectedPrice: ticker.markPrice,
+        signalGeneratedAt: analysis.opportunity?.signalGeneratedAt,
+        signalExpiresAt: analysis.opportunity?.signalExpiresAt,
+        maxPriceDriftPct: 0.45,
       });
     } catch (err) {
       this.recordRejectedAttempt(
@@ -1330,7 +1673,16 @@ export class AutonomousOrchestrator extends EventEmitter {
     const filledSize = execResult.order.filledSize;
     const fillPrice = execResult.order.avgFillPrice || plan.entryPrice;
     const fillRatio = plan.quantity > 0 ? filledSize / plan.quantity : 1;
-    const entryFeesUsd = roundFixed(filledSize * product.contractValue * fillPrice * product.takerFeeRate, 6);
+    const entryNotionalUsd = computeContractNotionalUsd({
+      contractType: product.contractType,
+      settlingAsset: product.settlingAsset,
+      underlyingAsset: product.underlyingAsset,
+      contractValue: product.contractValue,
+      quantity: filledSize,
+      price: fillPrice,
+    });
+    const entryFeeRate = preferredOrderType === 'limit_order' ? product.makerFeeRate : product.takerFeeRate;
+    const entryFeesUsd = roundFixed(entryNotionalUsd * entryFeeRate, 6);
     const predictedProfitInr = roundFixed(
       plan.estimatedNetProfitInr * fillRatio * (2 * prediction.tpBeforeSlProbability - 1),
       2
@@ -1344,22 +1696,33 @@ export class AutonomousOrchestrator extends EventEmitter {
       entryOrderId: execResult.order.exchangeOrderId || execResult.order.id,
       entryClientOrderId: execResult.order.clientOrderId,
       entryPrice: fillPrice,
+      initialStopLossPrice: plan.stopLossPrice,
       stopLossPrice: plan.stopLossPrice,
       takeProfitPrice: plan.takeProfitPrice,
+      highestFavorablePrice: fillPrice,
+      trailingActivated: false,
       expectedNetProfitUsd: roundFixed(plan.estimatedNetProfitUsd * fillRatio, 4),
       expectedNetProfitInr: roundFixed(plan.estimatedNetProfitInr * fillRatio, 2),
       predictedProfitInr,
       fxRateUsdToInr: fxQuote.rate,
       entryFeesUsd,
       strategyId: analysis.selectedStrategyId ?? undefined,
+      regimeAtEntry: analysis.regime,
+      modelVersionAtEntry: prediction.modelVersion,
+      calibratedProbAtEntry: prediction.tpBeforeSlProbability,
+      implementationShortfallBps: execResult.executionQuality?.implementationShortfallBps,
+      orderTypeUsed: preferredOrderType,
+      maxHoldMinutes: Math.max(90, Math.round(prediction.expectedHoldingMinutes * 2.5)),
       openedAt: new Date().toISOString(),
       verifiedOpen: true,
+      protectionMode: 'server_supervised_reduce_only',
+      recoveredFromExchange: false,
     };
 
     this.logActivity(
       'SUCCESS',
       `Entered ${activeTrade.side.toUpperCase()} ${symbol}`,
-      `Filled ${filledSize} contract(s) @ $${fillPrice.toFixed(2)} | SL=$${activeTrade.stopLossPrice.toFixed(2)} | TP=$${activeTrade.takeProfitPrice.toFixed(2)} | Expected Net=₹${activeTrade.expectedNetProfitInr.toFixed(2)}`,
+      `Filled ${filledSize} contract(s) @ $${fillPrice.toFixed(2)} (${preferredOrderType}) | SL=$${activeTrade.stopLossPrice.toFixed(2)} | TP=$${activeTrade.takeProfitPrice.toFixed(2)} | Expected Net=₹${activeTrade.expectedNetProfitInr.toFixed(2)}`,
       symbol
     );
 

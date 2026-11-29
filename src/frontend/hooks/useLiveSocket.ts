@@ -10,6 +10,7 @@ import type {
   NormalizedTrade,
   SystemMonitoringStatus,
 } from '../../shared/types/trading.ts';
+import { getActiveAccountId, subscribeActiveAccountChange } from '../services/api.ts';
 
 export interface LiveTerminalState {
   connected: boolean;
@@ -43,14 +44,29 @@ export function useLiveSocket(): LiveTerminalState {
   const [latestClosedTrade, setLatestClosedTrade] = useState<ClosedTradeRecord | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const retryRef = useRef<number | null>(null);
+  const activeAccountRef = useRef<string | null>(getActiveAccountId());
+
+  useEffect(() => {
+    return subscribeActiveAccountChange((accId) => {
+      activeAccountRef.current = accId;
+      setAutonomous(null);
+      setAutonomousActivity([]);
+      setLatestClosedTrade(null);
+    });
+  }, []);
 
   useEffect(() => {
     let unmounted = false;
 
+    const matchesActiveAccount = (payloadAccountId?: string | null): boolean => {
+      const selected = activeAccountRef.current;
+      if (!selected) return !payloadAccountId;
+      return payloadAccountId === selected;
+    };
+
     const connect = () => {
       if (unmounted) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      // Dedicated application WS endpoint (/ws); independent of Vite dev HMR socket and Delta Testnet WS
       const url = `${proto}//${window.location.host}/ws`;
       const ws = new WebSocket(url);
       wsRef.current = ws;
@@ -75,7 +91,9 @@ export function useLiveSocket(): LiveTerminalState {
               autonomous?: AutonomousSessionState;
             };
             if (p.monitoring) setMonitoring(p.monitoring);
-            if (p.autonomous) setAutonomous(p.autonomous);
+            if (p.autonomous && matchesActiveAccount(p.autonomous.accountId)) {
+              setAutonomous(p.autonomous);
+            }
             if (Array.isArray(p.tickers)) {
               const map: Record<string, NormalizedTicker> = {};
               for (const t of p.tickers) map[t.symbol] = t;
@@ -100,7 +118,10 @@ export function useLiveSocket(): LiveTerminalState {
           } else if (msg.event === 'candle') {
             setLatestCandle(msg.payload as NormalizedCandle);
           } else if (msg.event === 'autonomous') {
-            setAutonomous(msg.payload as AutonomousSessionState);
+            const ses = msg.payload as AutonomousSessionState;
+            if (matchesActiveAccount(ses.accountId)) {
+              setAutonomous(ses);
+            }
           } else if (msg.event === 'autonomous_activity') {
             const act = msg.payload as AutonomousActivityEvent;
             setAutonomousActivity((prev) => {
@@ -108,7 +129,10 @@ export function useLiveSocket(): LiveTerminalState {
               return [act, ...prev].slice(0, 80);
             });
           } else if (msg.event === 'trade_closed') {
-            setLatestClosedTrade(msg.payload as ClosedTradeRecord);
+            const closed = msg.payload as ClosedTradeRecord;
+            if (matchesActiveAccount(closed.accountId)) {
+              setLatestClosedTrade(closed);
+            }
           }
         } catch {
           // Ignore malformed WS frame

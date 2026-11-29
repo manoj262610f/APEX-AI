@@ -1,28 +1,42 @@
 import type { Timeframe } from '../../shared/constants/trading.ts';
 import type {
+  CalibratedPredictionResult,
   DetailedMarketRegime,
   FeatureVector,
   IndicatorSnapshot,
   MarketAnalysisReport,
+  MicrostructureAnalysis,
   NormalizedCandle,
-  NormalizedOrderBookDepth,
-  NormalizedOrderBookL1,
   NormalizedTicker,
+  PriceActionAnalysis,
   RiskConfig,
   StrategyConfig,
 } from '../../shared/types/trading.ts';
 import type { DurableTradingStore } from '../database/store.ts';
 import { extractFeatureVectorAt } from '../features/pipeline.ts';
-import { computeIndicatorSeries, filterConfirmedCandles } from '../indicators/calculations.ts';
+import { filterConfirmedCandles } from '../indicators/calculations.ts';
+import {
+  analyzePriceActionAt,
+  computeIndicatorSeriesCached,
+} from '../indicators/cachedIndicators.ts';
 import type { MarketDataEngine } from '../market-data/engine.ts';
+import { defaultLatencyProfiler } from '../monitoring/latencyProfiler.ts';
 import { evaluateStrategyAt } from '../strategies/engine.ts';
+import { scoreTradingOpportunity } from './opportunityScorer.ts';
+
+function getTimeframeRole(tf: Timeframe): 'execution_timing' | 'setup_detection' | 'macro_context' {
+  if (tf === '1m' || tf === '3m') return 'execution_timing';
+  if (tf === '1h' || tf === '4h' || tf === '1d') return 'macro_context';
+  return 'setup_detection';
+}
 
 function detectTimeframeSummary(
+  symbol: string,
   candles: NormalizedCandle[],
   tf: Timeframe
 ): MarketAnalysisReport['timeframeAlignment'][number] | null {
   if (candles.length < 30) return null;
-  const ind = computeIndicatorSeries(candles);
+  const ind = computeIndicatorSeriesCached(symbol, tf, candles);
   const last = ind[ind.length - 1];
   if (!last) return null;
 
@@ -40,10 +54,12 @@ function detectTimeframeSummary(
     else vwapRelation = 'near';
   }
 
-  const atrPct = last.atr14 !== null && last.close > 0 ? Number(((last.atr14 / last.close) * 100).toFixed(3)) : null;
+  const atrPct =
+    last.atr14 !== null && last.close > 0 ? Number(((last.atr14 / last.close) * 100).toFixed(3)) : null;
 
   return {
     timeframe: tf,
+    role: getTimeframeRole(tf),
     trend,
     rsi14: last.rsi14 !== null ? Number(last.rsi14.toFixed(1)) : null,
     adx14: last.adx14 !== null ? Number(last.adx14.toFixed(1)) : null,
@@ -56,89 +72,132 @@ function classifyDetailedRegime(params: {
   candles: NormalizedCandle[];
   indicators: IndicatorSnapshot[];
   features: FeatureVector;
-  orderBook: NormalizedOrderBookL1 | null;
-  orderBookDepth: NormalizedOrderBookDepth | null;
+  priceAction: PriceActionAnalysis;
+  microstructure: MicrostructureAnalysis;
   riskConfig: RiskConfig;
 }): { regime: DetailedMarketRegime; confidence: number; blockReason: string | null } {
-  const { candles, indicators, features, orderBook, orderBookDepth, riskConfig } = params;
-  const idx = candles.length - 1;
-  const c = candles[idx];
-  const ind = indicators[idx];
-  const prevInd = idx > 0 ? indicators[idx - 1] : null;
+  const { features, indicators, candles, priceAction, microstructure, riskConfig } = params;
+  const ind = indicators[candles.length - 1];
 
-  if (orderBook && orderBook.spreadPct > riskConfig.maxSpreadPct) {
+  if (microstructure.abnormalSpread && microstructure.spreadPct !== null) {
     return {
       regime: 'abnormal_spread',
       confidence: 0.95,
-      blockReason: `Waiting: live orderbook spread (${orderBook.spreadPct.toFixed(3)}%) exceeds safe limit (${riskConfig.maxSpreadPct}%).`,
+      blockReason: `Waiting: live orderbook spread (${microstructure.spreadPct.toFixed(3)}%) exceeds safe limit (${riskConfig.maxSpreadPct}%).`,
     };
   }
 
-  const depthLiquidity = orderBookDepth
-    ? orderBookDepth.bidLiquidityUsd + orderBookDepth.askLiquidityUsd
-    : null;
+  if (microstructure.suddenLiquidityWithdrawal) {
+    return {
+      regime: 'low_liquidity',
+      confidence: 0.92,
+      blockReason: `Waiting: sudden orderbook liquidity withdrawal detected (${microstructure.liquidityChangePct ?? 0}%).`,
+    };
+  }
+
   if (
-    (depthLiquidity !== null && depthLiquidity < riskConfig.minLiquidityUsd) ||
+    (microstructure.liquidityUsd !== null && microstructure.liquidityUsd < riskConfig.minLiquidityUsd) ||
     features.marketRegime === 'low_liquidity'
   ) {
     return {
       regime: 'low_liquidity',
       confidence: 0.9,
-      blockReason: `Waiting: visible orderbook liquidity ($${depthLiquidity?.toFixed(0) ?? '0'}) is below minimum safe threshold ($${riskConfig.minLiquidityUsd}).`,
+      blockReason: `Waiting: visible orderbook liquidity ($${microstructure.liquidityUsd?.toFixed(0) ?? '0'}) is below minimum safe threshold ($${riskConfig.minLiquidityUsd}).`,
     };
   }
 
-  if (features.volatilityAtrPct > riskConfig.maxVolatilityAtrPct) {
+  if (
+    features.volatilityAtrPct > riskConfig.maxVolatilityAtrPct ||
+    priceAction.volatilityState === 'spike'
+  ) {
     return {
       regime: 'high_volatility',
       confidence: 0.9,
-      blockReason: `Waiting: ATR volatility (${features.volatilityAtrPct.toFixed(2)}%) exceeds safe ceiling (${riskConfig.maxVolatilityAtrPct}%).`,
+      blockReason: `Waiting: ATR volatility (${features.volatilityAtrPct.toFixed(2)}%, state=${priceAction.volatilityState}) exceeds safe ceiling (${riskConfig.maxVolatilityAtrPct}%).`,
     };
   }
 
-  // Failed breakout check: candle pierced 30-bar support/resistance significantly via wick then snapped back inside
-  const prevRes = prevInd?.resistanceLevel;
-  const prevSup = prevInd?.supportLevel;
   if (
-    (prevRes && c.high > prevRes * 1.0015 && c.close < prevRes) ||
-    (prevSup && c.low < prevSup * 0.9985 && c.close > prevSup)
+    priceAction.breakoutState === 'failed_upside' ||
+    priceAction.breakoutState === 'failed_downside'
   ) {
     return {
       regime: 'failed_breakout',
-      confidence: 0.78,
+      confidence: 0.8,
       blockReason: 'Waiting: failed breakout rejection wick detected; avoiding liquidity trap entry.',
     };
   }
 
   if (
-    (prevRes && c.close > prevRes && features.volumeRatio >= 1.25) ||
-    (prevSup && c.close < prevSup && features.volumeRatio >= 1.25) ||
+    priceAction.swingPattern === 'REVERSAL_TOP' ||
+    priceAction.swingPattern === 'REVERSAL_BOTTOM'
+  ) {
+    return { regime: 'reversal', confidence: 0.74, blockReason: null };
+  }
+
+  if (
+    ((priceAction.breakoutState === 'upside_breakout' ||
+      priceAction.breakoutState === 'downside_breakout') &&
+      features.volumeRatio >= 1.2) ||
     features.marketRegime === 'volatile_breakout'
   ) {
-    return { regime: 'breakout', confidence: 0.76, blockReason: null };
+    return { regime: 'breakout', confidence: 0.78, blockReason: null };
   }
 
   const adx = ind.adx14 ?? 15;
-  if (adx >= 22 && features.trendStrength > 0.2) {
-    return { regime: 'trending_up', confidence: Math.min(0.92, 0.55 + adx / 100), blockReason: null };
+  if (adx >= 28 && features.trendStrength > 0.35 && priceAction.structureBias !== 'bearish') {
+    return {
+      regime: 'strong_bullish_trend',
+      confidence: Math.min(0.95, 0.62 + adx / 100),
+      blockReason: null,
+    };
   }
-  if (adx >= 22 && features.trendStrength < -0.2) {
-    return { regime: 'trending_down', confidence: Math.min(0.92, 0.55 + adx / 100), blockReason: null };
+  if (adx >= 20 && features.trendStrength > 0.15) {
+    return {
+      regime: 'weak_bullish_trend',
+      confidence: Math.min(0.84, 0.52 + adx / 120),
+      blockReason: null,
+    };
+  }
+  if (adx >= 28 && features.trendStrength < -0.35 && priceAction.structureBias !== 'bullish') {
+    return {
+      regime: 'strong_bearish_trend',
+      confidence: Math.min(0.95, 0.62 + adx / 100),
+      blockReason: null,
+    };
+  }
+  if (adx >= 20 && features.trendStrength < -0.15) {
+    return {
+      regime: 'weak_bearish_trend',
+      confidence: Math.min(0.84, 0.52 + adx / 120),
+      blockReason: null,
+    };
   }
 
-  return { regime: 'sideways', confidence: 0.72, blockReason: null };
+  if (priceAction.compressionRatio < 0.75 || adx >= 15) {
+    return { regime: 'sideways', confidence: 0.72, blockReason: null };
+  }
+
+  return { regime: 'uncertain', confidence: 0.55, blockReason: null };
 }
 
 function selectStrategiesForRegime(
   regime: DetailedMarketRegime,
-  strategies: StrategyConfig[]
+  strategies: StrategyConfig[],
+  strategyPerformanceBoost: Map<string, number>
 ): StrategyConfig[] {
   const enabled = strategies.filter((s) => s.enabled);
   const preferredIds: Record<DetailedMarketRegime, string[]> = {
+    strong_bullish_trend: ['trend_following', 'ema_crossover_trend', 'multi_indicator_confluence', 'macd_momentum'],
+    weak_bullish_trend: ['ema_crossover_trend', 'rsi_momentum', 'multi_indicator_confluence', 'trend_following'],
+    strong_bearish_trend: ['trend_following', 'ema_crossover_trend', 'multi_indicator_confluence', 'macd_momentum'],
+    weak_bearish_trend: ['ema_crossover_trend', 'rsi_momentum', 'multi_indicator_confluence', 'trend_following'],
     trending_up: ['trend_following', 'ema_crossover_trend', 'multi_indicator_confluence', 'rsi_momentum', 'macd_momentum'],
     trending_down: ['trend_following', 'ema_crossover_trend', 'multi_indicator_confluence', 'rsi_momentum', 'macd_momentum'],
     breakout: ['volatility_breakout', 'volume_confirmation', 'macd_momentum', 'ema_crossover_trend'],
+    reversal: ['rsi_mean_reversion', 'volume_confirmation', 'rsi_momentum'],
     sideways: ['rsi_mean_reversion', 'volume_confirmation', 'rsi_momentum'],
+    uncertain: ['multi_indicator_confluence', 'volume_confirmation'],
     failed_breakout: [],
     high_volatility: [],
     low_liquidity: [],
@@ -146,15 +205,15 @@ function selectStrategiesForRegime(
   };
 
   const order = preferredIds[regime] || [];
-  const ranked: StrategyConfig[] = [];
-  for (const id of order) {
-    const match = enabled.find((s) => s.id === id);
-    if (match) ranked.push(match);
-  }
-  for (const s of enabled) {
-    if (!ranked.some((r) => r.id === s.id)) ranked.push(s);
-  }
-  return ranked;
+  return [...enabled].sort((a, b) => {
+    const idxA = order.indexOf(a.id);
+    const idxB = order.indexOf(b.id);
+    const baseA = idxA >= 0 ? 100 - idxA * 10 : 10;
+    const baseB = idxB >= 0 ? 100 - idxB * 10 : 10;
+    const perfA = strategyPerformanceBoost.get(a.id) ?? 0;
+    const perfB = strategyPerformanceBoost.get(b.id) ?? 0;
+    return baseB + perfB - (baseA + perfA);
+  });
 }
 
 export class MarketAnalysisEngine {
@@ -166,7 +225,36 @@ export class MarketAnalysisEngine {
     this.marketData = marketData;
   }
 
-  public analyzeSymbol(symbolInput: string, riskConfigOverride?: RiskConfig): MarketAnalysisReport {
+  private getAdaptiveStrategyBoosts(): Map<string, number> {
+    const map = new Map<string, number>();
+    const closed = this.store.getState().closedTrades;
+    if (closed.length < 3) return map;
+
+    const stats = new Map<string, { wins: number; count: number }>();
+    for (const t of closed.slice(0, 60)) {
+      if (!t.strategyId) continue;
+      const cur = stats.get(t.strategyId) ?? { wins: 0, count: 0 };
+      cur.count += 1;
+      if (t.realizedNetPnlUsd > 0) cur.wins += 1;
+      stats.set(t.strategyId, cur);
+    }
+
+    for (const [id, st] of stats.entries()) {
+      if (st.count >= 3) {
+        const wr = st.wins / st.count;
+        // Bounded +/- 12 score weighting shift based on empirical win rate
+        map.set(id, (wr - 0.5) * 24);
+      }
+    }
+    return map;
+  }
+
+  public analyzeSymbol(
+    symbolInput: string,
+    riskConfigOverride?: RiskConfig,
+    options?: { prediction?: CalibratedPredictionResult | null; fxRateUsdToInr?: number; targetNetProfitInr?: number }
+  ): MarketAnalysisReport {
+    const evalStart = performance.now();
     const symbol = symbolInput.toUpperCase();
     const riskConfig = riskConfigOverride ?? this.store.getState().riskConfig;
     const nowIso = new Date().toISOString();
@@ -174,25 +262,30 @@ export class MarketAnalysisEngine {
     const ticker: NormalizedTicker | null = this.marketData.getTicker(symbol);
     const orderBook = this.marketData.getOrderBook(symbol);
     const orderBookDepth = this.marketData.getOrderBookDepth(symbol);
-    const dataFresh = !this.marketData.isSymbolDataStale(symbol, riskConfig.maxDataStalenessMs) && ticker !== null;
+    const recentTrades = this.marketData.getRecentTrades(symbol, 40);
+    const product = this.marketData.getProduct(symbol);
+    const microstructure = this.marketData.getMicrostructureAnalysis(symbol, riskConfig.maxSpreadPct);
+    const dataFresh =
+      !this.marketData.isSymbolDataStale(symbol, riskConfig.maxDataStalenessMs) && ticker !== null;
 
     const timeframeOrder: Timeframe[] = ['1m', '3m', '5m', '15m', '30m', '1h', '4h'];
     const timeframeAlignment: MarketAnalysisReport['timeframeAlignment'] = [];
     for (const tf of timeframeOrder) {
       const candles = this.marketData.getConfirmedCandles(symbol, tf, 300);
-      const summary = detectTimeframeSummary(candles, tf);
+      const summary = detectTimeframeSummary(symbol, candles, tf);
       if (summary) timeframeAlignment.push(summary);
     }
 
-    const depthLiquidityUsd = orderBookDepth
-      ? Number((orderBookDepth.bidLiquidityUsd + orderBookDepth.askLiquidityUsd).toFixed(2))
-      : ticker?.turnover24h ?? null;
+    const depthLiquidityUsd =
+      microstructure.liquidityUsd ?? ticker?.turnover24h ?? null;
 
     if (!dataFresh) {
+      defaultLatencyProfiler.record('strategy_eval_ms', performance.now() - evalStart);
       return {
         symbol,
         timestamp: nowIso,
         decision: 'NO_TRADE',
+        v2Decision: 'NO_TRADE',
         regime: 'low_liquidity',
         regimeConfidence: 0.9,
         waitingReason: `Waiting for fresh live market data for ${symbol} from Delta Exchange India testnet.`,
@@ -203,14 +296,14 @@ export class MarketAnalysisEngine {
         takeProfit: null,
         signalStrength: 0,
         timeframeAlignment,
-        spreadPct: orderBook?.spreadPct ?? null,
+        microstructure,
+        spreadPct: microstructure.spreadPct,
         liquidityUsd: depthLiquidityUsd,
         dataFresh: false,
         evidence: ['Live ticker/orderbook is stale or not yet received.'],
       };
     }
 
-    // Use primary 15m confirmed candles, falling back to 5m or 1h if 15m hasn't accumulated 35 bars yet
     let primaryTf: Timeframe = '15m';
     let candles = this.marketData.getConfirmedCandles(symbol, '15m', 400);
     if (candles.length < 35) {
@@ -226,10 +319,12 @@ export class MarketAnalysisEngine {
     }
 
     if (candles.length < 35) {
+      defaultLatencyProfiler.record('strategy_eval_ms', performance.now() - evalStart);
       return {
         symbol,
         timestamp: nowIso,
         decision: 'WAIT',
+        v2Decision: 'WAIT',
         regime: 'sideways',
         regimeConfidence: 0.5,
         waitingReason: `Waiting for confirmed historical candle backfill on ${symbol} (${candles.length}/35 minimum bars loaded).`,
@@ -240,15 +335,17 @@ export class MarketAnalysisEngine {
         takeProfit: null,
         signalStrength: 0,
         timeframeAlignment,
-        spreadPct: orderBook?.spreadPct ?? null,
+        microstructure,
+        spreadPct: microstructure.spreadPct,
         liquidityUsd: depthLiquidityUsd,
         dataFresh: true,
         evidence: [`Only ${candles.length} confirmed bars available on ${primaryTf}.`],
       };
     }
 
-    const indicators = computeIndicatorSeries(candles);
+    const indicators = computeIndicatorSeriesCached(symbol, primaryTf, candles);
     const lastIdx = candles.length - 1;
+    const priceAction = analyzePriceActionAt(candles, indicators, lastIdx);
     const features = extractFeatureVectorAt({
       symbol,
       timeframe: primaryTf,
@@ -256,13 +353,17 @@ export class MarketAnalysisEngine {
       indicators,
       index: lastIdx,
       orderBook,
+      orderBookDepth,
+      recentTrades,
     });
 
     if (!features) {
+      defaultLatencyProfiler.record('strategy_eval_ms', performance.now() - evalStart);
       return {
         symbol,
         timestamp: nowIso,
         decision: 'WAIT',
+        v2Decision: 'WAIT',
         regime: 'sideways',
         regimeConfidence: 0.5,
         waitingReason: `Waiting for feature vector warm-up on ${symbol}.`,
@@ -273,7 +374,9 @@ export class MarketAnalysisEngine {
         takeProfit: null,
         signalStrength: 0,
         timeframeAlignment,
-        spreadPct: orderBook?.spreadPct ?? null,
+        priceAction,
+        microstructure,
+        spreadPct: microstructure.spreadPct,
         liquidityUsd: depthLiquidityUsd,
         dataFresh: true,
         evidence: ['Feature extraction returned null.'],
@@ -284,16 +387,40 @@ export class MarketAnalysisEngine {
       candles,
       indicators,
       features,
-      orderBook,
-      orderBookDepth,
+      priceAction,
+      microstructure,
       riskConfig,
     });
 
+    const htf4 = timeframeAlignment.find((t) => t.timeframe === '4h');
+    const htf1 = timeframeAlignment.find((t) => t.timeframe === '1h');
+    const htfBias: 'bullish' | 'bearish' | 'neutral' =
+      htf4?.trend && htf4.trend !== 'neutral' ? htf4.trend : htf1?.trend ?? 'neutral';
+
     if (regimeCheck.blockReason) {
+      const opp = scoreTradingOpportunity({
+        symbol,
+        rawDirection: 'HOLD',
+        signalStrength: 0,
+        regime: regimeCheck.regime,
+        regimeConfidence: regimeCheck.confidence,
+        price: ticker.markPrice,
+        stopLoss: null,
+        takeProfit: null,
+        priceAction,
+        microstructure,
+        prediction: options?.prediction ?? null,
+        product,
+        fxRateUsdToInr: options?.fxRateUsdToInr ?? 85,
+        targetNetProfitInr: options?.targetNetProfitInr ?? 50,
+        htfBias,
+      });
+      defaultLatencyProfiler.record('strategy_eval_ms', performance.now() - evalStart);
       return {
         symbol,
         timestamp: nowIso,
         decision: 'NO_TRADE',
+        v2Decision: opp.decision,
         regime: regimeCheck.regime,
         regimeConfidence: regimeCheck.confidence,
         waitingReason: regimeCheck.blockReason,
@@ -304,24 +431,25 @@ export class MarketAnalysisEngine {
         takeProfit: null,
         signalStrength: 0,
         timeframeAlignment,
-        spreadPct: orderBook?.spreadPct ?? null,
+        priceAction,
+        microstructure,
+        opportunity: opp,
+        spreadPct: microstructure.spreadPct,
         liquidityUsd: depthLiquidityUsd,
         dataFresh: true,
         evidence: [regimeCheck.blockReason],
       };
     }
 
-    // Higher-timeframe macro trend bias (4h or 1h)
-    const htf4 = timeframeAlignment.find((t) => t.timeframe === '4h');
-    const htf1 = timeframeAlignment.find((t) => t.timeframe === '1h');
-    const htfBias: 'bullish' | 'bearish' | 'neutral' =
-      htf4?.trend && htf4.trend !== 'neutral'
-        ? htf4.trend
-        : htf1?.trend ?? 'neutral';
+    // Execution timing check from short timeframe (1m / 3m) for pullback / spike awareness
+    const execTf1m = timeframeAlignment.find((t) => t.timeframe === '1m');
+    const execTf3m = timeframeAlignment.find((t) => t.timeframe === '3m');
 
+    const adaptiveBoosts = this.getAdaptiveStrategyBoosts();
     const rankedStrategies = selectStrategiesForRegime(
       regimeCheck.regime,
-      this.store.getState().strategies
+      this.store.getState().strategies,
+      adaptiveBoosts
     );
 
     let bestCandidate: {
@@ -343,7 +471,7 @@ export class MarketAnalysisEngine {
       );
       if (stratCandles.length < 35) continue;
 
-      const stratInd = computeIndicatorSeries(stratCandles);
+      const stratInd = computeIndicatorSeriesCached(symbol, strat.timeframe, stratCandles);
       const sIdx = stratCandles.length - 1;
       const stratFeatures = extractFeatureVectorAt({
         symbol,
@@ -352,6 +480,8 @@ export class MarketAnalysisEngine {
         indicators: stratInd,
         index: sIdx,
         orderBook,
+        orderBookDepth,
+        recentTrades,
       });
 
       const out = evaluateStrategyAt({
@@ -364,7 +494,6 @@ export class MarketAnalysisEngine {
       });
 
       if (out.direction === 'BUY' || out.direction === 'SELL') {
-        // Strict multi-timeframe safety filter: do not trade counter to strong 4h trend
         const htfStrongOpposing =
           htf4 &&
           (htf4.adx14 ?? 0) >= 26 &&
@@ -378,15 +507,27 @@ export class MarketAnalysisEngine {
           continue;
         }
 
-        if (!bestCandidate || out.signalStrength > bestCandidate.signalStrength) {
+        // Execution timing adjustment (1m/3m RSI extreme check prevents chasing extreme spikes)
+        let timingAdj = adaptiveBoosts.get(strat.id) ?? 0;
+        if (out.direction === 'BUY' && ((execTf1m?.rsi14 ?? 50) > 78 || (execTf3m?.rsi14 ?? 50) > 78)) {
+          timingAdj -= 10;
+        } else if (out.direction === 'SELL' && ((execTf1m?.rsi14 ?? 50) < 22 || (execTf3m?.rsi14 ?? 50) < 22)) {
+          timingAdj -= 10;
+        }
+        const effectiveStrength = Math.max(10, Math.min(100, Math.round(out.signalStrength + timingAdj)));
+
+        if (!bestCandidate || effectiveStrength > bestCandidate.signalStrength) {
           bestCandidate = {
             strategy: strat,
             direction: out.direction,
-            signalStrength: out.signalStrength,
+            signalStrength: effectiveStrength,
             entryPrice: ticker.markPrice,
             stopLoss: out.stopLoss,
             takeProfit: out.takeProfit,
-            evidence: out.evidence,
+            evidence: [
+              ...out.evidence,
+              `PriceAction=${priceAction.swingPattern} (bias=${priceAction.structureBias}, vol=${priceAction.volatilityState})`,
+            ],
           };
         }
       } else {
@@ -394,25 +535,52 @@ export class MarketAnalysisEngine {
       }
     }
 
-    if (!bestCandidate) {
+    const opp = scoreTradingOpportunity({
+      symbol,
+      rawDirection: bestCandidate?.direction ?? 'HOLD',
+      signalStrength: bestCandidate?.signalStrength ?? 0,
+      regime: regimeCheck.regime,
+      regimeConfidence: regimeCheck.confidence,
+      price: ticker.markPrice,
+      stopLoss: bestCandidate?.stopLoss ?? null,
+      takeProfit: bestCandidate?.takeProfit ?? null,
+      priceAction,
+      microstructure,
+      prediction: options?.prediction ?? null,
+      product,
+      fxRateUsdToInr: options?.fxRateUsdToInr ?? 85,
+      targetNetProfitInr: options?.targetNetProfitInr ?? 50,
+      htfBias,
+    });
+
+    defaultLatencyProfiler.record('strategy_eval_ms', performance.now() - evalStart);
+
+    if (!bestCandidate || opp.decision === 'WAIT' || opp.decision === 'NO_TRADE') {
+      const waitMsg = bestCandidate
+        ? opp.reason
+        : `Market is in ${regimeCheck.regime.replace(/_/g, ' ')} regime on ${symbol} (HTF=${htfBias}, PA=${priceAction.swingPattern}); waiting for high-probability confirmed setup.`;
       return {
         symbol,
         timestamp: nowIso,
-        decision: 'WAIT',
+        decision: opp.decision === 'NO_TRADE' ? 'NO_TRADE' : 'WAIT',
+        v2Decision: opp.decision,
         regime: regimeCheck.regime,
         regimeConfidence: regimeCheck.confidence,
-        waitingReason: `Market is in ${regimeCheck.regime.replace(/_/g, ' ')} regime on ${symbol} (HTF=${htfBias}); waiting for high-probability confirmed setup with clean R:R.`,
-        selectedStrategyId: rankedStrategies[0]?.id ?? null,
-        selectedStrategyName: rankedStrategies[0]?.name ?? null,
+        waitingReason: waitMsg,
+        selectedStrategyId: bestCandidate?.strategy.id ?? rankedStrategies[0]?.id ?? null,
+        selectedStrategyName: bestCandidate?.strategy.name ?? rankedStrategies[0]?.name ?? null,
         entryPrice: ticker.markPrice,
         stopLoss: null,
         takeProfit: null,
-        signalStrength: 0,
+        signalStrength: bestCandidate?.signalStrength ?? 0,
         timeframeAlignment,
-        spreadPct: orderBook?.spreadPct ?? null,
+        priceAction,
+        microstructure,
+        opportunity: opp,
+        spreadPct: microstructure.spreadPct,
         liquidityUsd: depthLiquidityUsd,
         dataFresh: true,
-        evidence: scanEvidence.slice(0, 5),
+        evidence: (bestCandidate ? bestCandidate.evidence : scanEvidence).slice(0, 6),
       };
     }
 
@@ -420,9 +588,10 @@ export class MarketAnalysisEngine {
       symbol,
       timestamp: nowIso,
       decision: bestCandidate.direction,
+      v2Decision: opp.decision,
       regime: regimeCheck.regime,
       regimeConfidence: regimeCheck.confidence,
-      waitingReason: `${bestCandidate.direction} setup detected via ${bestCandidate.strategy.name} (${bestCandidate.signalStrength}/100 strength, HTF=${htfBias}).`,
+      waitingReason: `${opp.decision} edge via ${bestCandidate.strategy.name} (Score=${opp.opportunityScore}/100, Regime=${regimeCheck.regime.replace(/_/g, ' ')}, HTF=${htfBias}).`,
       selectedStrategyId: bestCandidate.strategy.id,
       selectedStrategyName: bestCandidate.strategy.name,
       entryPrice: bestCandidate.entryPrice,
@@ -430,7 +599,10 @@ export class MarketAnalysisEngine {
       takeProfit: bestCandidate.takeProfit,
       signalStrength: bestCandidate.signalStrength,
       timeframeAlignment,
-      spreadPct: orderBook?.spreadPct ?? null,
+      priceAction,
+      microstructure,
+      opportunity: opp,
+      spreadPct: microstructure.spreadPct,
       liquidityUsd: depthLiquidityUsd,
       dataFresh: true,
       evidence: bestCandidate.evidence,

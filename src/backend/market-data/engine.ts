@@ -2,6 +2,7 @@ import { EventEmitter } from 'events';
 import { DEFAULT_RISK_LIMITS, TIMEFRAME_SECONDS, type Timeframe } from '../../shared/constants/trading.ts';
 import type {
   DataQualityReport,
+  MicrostructureAnalysis,
   NormalizedCandle,
   NormalizedOrderBookDepth,
   NormalizedOrderBookL1,
@@ -11,6 +12,8 @@ import type {
 } from '../../shared/types/trading.ts';
 import type { DurableTradingStore } from '../database/store.ts';
 import { filterConfirmedCandles } from '../indicators/calculations.ts';
+import { defaultIndicatorCache } from '../indicators/cachedIndicators.ts';
+import { defaultLatencyProfiler } from '../monitoring/latencyProfiler.ts';
 import type { SystemMonitor } from '../monitoring/logger.ts';
 
 export function detectMissingCandleIntervals(
@@ -39,6 +42,7 @@ export function detectMissingCandleIntervals(
 export class MarketDataEngine extends EventEmitter {
   private readonly store: DurableTradingStore;
   private readonly monitor: SystemMonitor;
+  private readonly prevDepthLiquidityUsd = new Map<string, number>();
 
   constructor(store: DurableTradingStore, monitor: SystemMonitor) {
     super();
@@ -53,19 +57,32 @@ export class MarketDataEngine extends EventEmitter {
   }
 
   public ingestTicker(ticker: NormalizedTicker): void {
+    const start = performance.now();
     this.store.upsertTicker(ticker);
     this.monitor.markMarketDataUpdate();
+    defaultLatencyProfiler.record('ws_event_ms', Math.max(0, ticker.receivedAt - ticker.timestamp));
+    defaultLatencyProfiler.record('data_normalization_ms', performance.now() - start);
     this.emit('ticker', ticker);
   }
 
   public ingestOrderBook(book: NormalizedOrderBookL1): void {
+    const start = performance.now();
     this.store.upsertOrderBook(book);
     this.monitor.markMarketDataUpdate();
+    defaultLatencyProfiler.record('data_normalization_ms', performance.now() - start);
     this.emit('orderbook', book);
   }
 
   public ingestOrderBookDepth(depth: NormalizedOrderBookDepth): void {
-    const product = this.getProduct(depth.symbol);
+    const start = performance.now();
+    const sym = depth.symbol.toUpperCase();
+    const prevDepth = this.store.getState().orderBookDepths[sym];
+    if (prevDepth) {
+      const prevTot = prevDepth.bidLiquidityUsd + prevDepth.askLiquidityUsd;
+      if (prevTot > 0) this.prevDepthLiquidityUsd.set(sym, prevTot);
+    }
+
+    const product = this.getProduct(sym);
     let normalized = depth;
     if (product && product.contractValue > 0 && depth.bids.length > 0 && depth.asks.length > 0) {
       const cv = product.contractValue;
@@ -83,6 +100,7 @@ export class MarketDataEngine extends EventEmitter {
     }
     this.store.upsertOrderBookDepth(normalized);
     this.monitor.markMarketDataUpdate();
+    defaultLatencyProfiler.record('data_normalization_ms', performance.now() - start);
     this.emit('depth', normalized);
   }
 
@@ -98,13 +116,16 @@ export class MarketDataEngine extends EventEmitter {
     revised: number;
     duplicatesRejected: number;
   } {
+    const start = performance.now();
     const result = this.store.upsertCandles(candle.symbol, candle.timeframe, [candle], {
       allowOverwriteNewerLive: true,
     });
     this.monitor.markMarketDataUpdate();
     if (result.inserted > 0 || result.revised > 0) {
+      defaultIndicatorCache.invalidate(candle.symbol, candle.timeframe);
       this.emit('candle', candle);
     }
+    defaultLatencyProfiler.record('data_normalization_ms', performance.now() - start);
     return result;
   }
 
@@ -113,9 +134,13 @@ export class MarketDataEngine extends EventEmitter {
     timeframe: Timeframe,
     candles: NormalizedCandle[]
   ): { inserted: number; revised: number; duplicatesRejected: number } {
-    return this.store.upsertCandles(symbol, timeframe, candles, {
+    const res = this.store.upsertCandles(symbol, timeframe, candles, {
       allowOverwriteNewerLive: false,
     });
+    if (res.inserted > 0 || res.revised > 0) {
+      defaultIndicatorCache.invalidate(symbol, timeframe);
+    }
+    return res;
   }
 
   public getCandles(symbol: string, timeframe: Timeframe, limit = 500): NormalizedCandle[] {
@@ -174,6 +199,93 @@ export class MarketDataEngine extends EventEmitter {
     if (!ticker) return true;
     const latestRx = Math.max(ticker.receivedAt, this.getOrderBook(symbol)?.receivedAt ?? 0);
     return Date.now() - latestRx > maxStalenessMs;
+  }
+
+  public getMicrostructureAnalysis(
+    symbolInput: string,
+    maxSpreadPct: number = DEFAULT_RISK_LIMITS.maxSpreadPct
+  ): MicrostructureAnalysis {
+    const symbol = symbolInput.toUpperCase();
+    const orderBook = this.getOrderBook(symbol);
+    const depth = this.getOrderBookDepth(symbol);
+    const product = this.getProduct(symbol);
+    const trades = this.getRecentTrades(symbol, 40);
+
+    const spreadPct = orderBook?.spreadPct ?? depth?.spreadPct ?? null;
+    const liquidityUsd = depth
+      ? Number((depth.bidLiquidityUsd + depth.askLiquidityUsd).toFixed(2))
+      : null;
+
+    let top3LiquidityUsd: number | null = null;
+    let top3ConcentrationRatio: number | null = null;
+    let estimatedSlippage1kBps: number | null = null;
+
+    if (depth && (depth.bids.length > 0 || depth.asks.length > 0)) {
+      const cv = product?.contractValue && product.contractValue > 0 ? product.contractValue : 1;
+      const top3Bids = depth.bids.slice(0, 3).reduce((acc, l) => acc + l.price * l.size * cv, 0);
+      const top3Asks = depth.asks.slice(0, 3).reduce((acc, l) => acc + l.price * l.size * cv, 0);
+      top3LiquidityUsd = Number((top3Bids + top3Asks).toFixed(2));
+      if (liquidityUsd && liquidityUsd > 0) {
+        top3ConcentrationRatio = Number(Math.min(1, top3LiquidityUsd / liquidityUsd).toFixed(4));
+      }
+
+      // Walk the ask book to estimate market impact bps for a $1,000 USD order
+      if (depth.bestAsk > 0 && depth.asks.length > 0) {
+        let remainingUsd = 1000;
+        let weightedCost = 0;
+        let filledUsd = 0;
+        for (const lvl of depth.asks) {
+          const lvlUsd = Math.max(0, lvl.price * lvl.size * cv);
+          const takeUsd = Math.min(remainingUsd, lvlUsd);
+          weightedCost += takeUsd * lvl.price;
+          filledUsd += takeUsd;
+          remainingUsd -= takeUsd;
+          if (remainingUsd <= 0) break;
+        }
+        if (filledUsd > 0) {
+          const avgExec = weightedCost / filledUsd;
+          estimatedSlippage1kBps = Number(
+            Math.max(0, ((avgExec - depth.bestAsk) / depth.bestAsk) * 10000).toFixed(2)
+          );
+        }
+      }
+    }
+
+    const prevTotal = this.prevDepthLiquidityUsd.get(symbol);
+    let liquidityChangePct: number | null = null;
+    let suddenLiquidityWithdrawal = false;
+    if (prevTotal && prevTotal > 0 && liquidityUsd !== null) {
+      liquidityChangePct = Number((((liquidityUsd - prevTotal) / prevTotal) * 100).toFixed(2));
+      if (liquidityChangePct <= -45) {
+        suddenLiquidityWithdrawal = true;
+      }
+    }
+
+    let tradeAggressionImbalance: number | null = null;
+    if (trades.length > 0) {
+      let buyVol = 0;
+      let sellVol = 0;
+      for (const t of trades) {
+        if (t.side === 'buy') buyVol += t.size;
+        else if (t.side === 'sell') sellVol += t.size;
+      }
+      const tot = buyVol + sellVol;
+      if (tot > 0) {
+        tradeAggressionImbalance = Number(((buyVol - sellVol) / tot).toFixed(4));
+      }
+    }
+
+    return {
+      spreadPct,
+      liquidityUsd,
+      top3LiquidityUsd,
+      top3ConcentrationRatio,
+      liquidityChangePct,
+      suddenLiquidityWithdrawal,
+      estimatedSlippage1kBps,
+      tradeAggressionImbalance,
+      abnormalSpread: spreadPct !== null && spreadPct > maxSpreadPct,
+    };
   }
 
   public getDataQualityReport(symbol: string, timeframe: Timeframe): DataQualityReport {

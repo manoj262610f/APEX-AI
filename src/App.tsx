@@ -7,6 +7,7 @@ import { AiIntelligencePage } from './frontend/pages/AiIntelligencePage.tsx';
 import { BacktestingPage } from './frontend/pages/BacktestingPage.tsx';
 import { DashboardPage } from './frontend/pages/DashboardPage.tsx';
 import { LiveMarketsPage } from './frontend/pages/LiveMarketsPage.tsx';
+import { PerformancePage } from './frontend/pages/PerformancePage.tsx';
 import {
   OpenPositionsPage,
   OrderHistoryPage,
@@ -30,6 +31,7 @@ function TerminalAppShell() {
     <TerminalLayout liveState={liveState}>
       <Routes>
         <Route path="/" element={<DashboardPage liveState={liveState} />} />
+        <Route path="/performance" element={<PerformancePage />} />
         <Route path="/markets" element={<LiveMarketsPage liveState={liveState} />} />
         <Route path="/ai" element={<AiIntelligencePage />} />
         <Route path="/signals" element={<TradingSignalsPage />} />
