@@ -1,0 +1,338 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated operator profile and non-privileged display metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["operator", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "SystemSettings": {
+      "title": "SystemSettings",
+      "description": "Per-operator terminal preferences and risk guardrails locked to DEMO trading mode.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tradingMode": { "type": "string", "enum": ["DEMO"] },
+        "defaultSymbol": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "defaultTimeframe": { "type": "string", "enum": ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "1d", "1w"] },
+        "theme": { "type": "string", "enum": ["dark", "light"] },
+        "maxDailyLossPct": { "type": "number" },
+        "maxDrawdownPct": { "type": "number" },
+        "maxPositionSizeUsd": { "type": "number" },
+        "maxLeverage": { "type": "number" },
+        "maxOpenPositions": { "type": "integer" },
+        "perTradeRiskPct": { "type": "number" },
+        "killSwitchActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "tradingMode", "defaultSymbol", "defaultTimeframe", "theme", "killSwitchActive", "updatedAt"]
+    },
+    "ExchangeConnection": {
+      "title": "ExchangeConnection",
+      "description": "Public status metadata for Delta Exchange India testnet connection (never stores API secrets).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "exchange": { "type": "string", "enum": ["DELTA_INDIA_TESTNET"] },
+        "restStatus": { "type": "string", "enum": ["connected", "degraded", "disconnected"] },
+        "wsStatus": { "type": "string", "enum": ["connected", "reconnecting", "disconnected"] },
+        "readOnly": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "exchange", "restStatus", "wsStatus", "readOnly", "updatedAt"]
+    },
+    "MarketCandle": {
+      "title": "MarketCandle",
+      "description": "Validated normalized OHLCV candlestick record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "timeframe": { "type": "string", "enum": ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "1d", "1w"] },
+        "timestamp": { "type": "integer" },
+        "open": { "type": "number" },
+        "high": { "type": "number" },
+        "low": { "type": "number" },
+        "close": { "type": "number" },
+        "volume": { "type": "number" },
+        "source": { "type": "string", "enum": ["rest_backfill", "ws_live"] }
+      },
+      "required": ["ownerId", "symbol", "timeframe", "timestamp", "open", "high", "low", "close", "volume", "source"]
+    },
+    "MarketTick": {
+      "title": "MarketTick",
+      "description": "Latest normalized ticker snapshot.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "lastPrice": { "type": "number" },
+        "markPrice": { "type": "number" },
+        "volume24h": { "type": "number" },
+        "timestamp": { "type": "integer" }
+      },
+      "required": ["ownerId", "symbol", "lastPrice", "markPrice", "timestamp"]
+    },
+    "OrderBookSnapshot": {
+      "title": "OrderBookSnapshot",
+      "description": "Level 1 top-of-book bid/ask snapshot.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "bestBid": { "type": "number" },
+        "bestBidSize": { "type": "number" },
+        "bestAsk": { "type": "number" },
+        "bestAskSize": { "type": "number" },
+        "timestamp": { "type": "integer" }
+      },
+      "required": ["ownerId", "symbol", "bestBid", "bestAsk", "timestamp"]
+    },
+    "TradingSignal": {
+      "title": "TradingSignal",
+      "description": "Deterministic strategy signal output with stop-loss and take-profit levels.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "direction": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "entryPrice": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "riskRewardRatio": { "type": "number" },
+        "strategyName": { "type": "string", "maxLength": 80 },
+        "timeframe": { "type": "string", "maxLength": 10 },
+        "timestamp": { "type": "integer" }
+      },
+      "required": ["ownerId", "symbol", "direction", "entryPrice", "stopLoss", "takeProfit", "strategyName", "timestamp"]
+    },
+    "AiAnalysis": {
+      "title": "AiAnalysis",
+      "description": "Structured Gemini market analysis record (analytical only).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[A-Z0-9_\\-]+$" },
+        "market_regime": { "type": "string", "maxLength": 64 },
+        "direction": { "type": "string", "enum": ["bullish", "bearish", "neutral"] },
+        "confidence": { "type": "number" },
+        "recommendation": { "type": "string", "enum": ["long_bias", "short_bias", "wait", "reduce_risk"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "symbol", "market_regime", "direction", "confidence", "recommendation", "createdAt"]
+    },
+    "StrategyConfig": {
+      "title": "StrategyConfig",
+      "description": "Quantitative trading strategy definition and active toggle.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 40 },
+        "timeframe": { "type": "string", "maxLength": 10 },
+        "enabled": { "type": "boolean" },
+        "maxRiskPct": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "timeframe", "enabled", "maxRiskPct", "updatedAt"]
+    },
+    "BacktestRun": {
+      "title": "BacktestRun",
+      "description": "Historical backtest simulation summary.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "strategyName": { "type": "string", "maxLength": 80 },
+        "symbol": { "type": "string", "maxLength": 24 },
+        "timeframe": { "type": "string", "maxLength": 10 },
+        "netProfit": { "type": "number" },
+        "winRate": { "type": "number" },
+        "maxDrawdown": { "type": "number" },
+        "sharpeRatio": { "type": "number" },
+        "tradeCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "strategyName", "symbol", "timeframe", "netProfit", "tradeCount", "createdAt"]
+    },
+    "BacktestTrade": {
+      "title": "BacktestTrade",
+      "description": "Simulated trade executed within a backtest run.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "runId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "maxLength": 24 },
+        "side": { "type": "string", "enum": ["long", "short"] },
+        "entryPrice": { "type": "number" },
+        "exitPrice": { "type": "number" },
+        "netPnl": { "type": "number" }
+      },
+      "required": ["ownerId", "runId", "symbol", "side", "entryPrice", "exitPrice", "netPnl"]
+    },
+    "DemoOrder": {
+      "title": "DemoOrder",
+      "description": "Delta Exchange demo/testnet order tracking record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientOrderId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "maxLength": 24 },
+        "side": { "type": "string", "enum": ["buy", "sell"] },
+        "orderType": { "type": "string", "enum": ["market_order", "limit_order"] },
+        "size": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "open", "partially_filled", "filled", "cancelled", "rejected"] },
+        "tradingMode": { "type": "string", "enum": ["DEMO"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientOrderId", "symbol", "side", "orderType", "size", "status", "tradingMode", "createdAt", "updatedAt"]
+    },
+    "DemoPosition": {
+      "title": "DemoPosition",
+      "description": "Tracked demo position reconciled with Delta Exchange testnet.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "symbol": { "type": "string", "maxLength": 24 },
+        "size": { "type": "number" },
+        "entryPrice": { "type": "number" },
+        "unrealizedPnl": { "type": "number" },
+        "leverage": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "symbol", "size", "entryPrice", "unrealizedPnl", "updatedAt"]
+    },
+    "PortfolioSnapshot": {
+      "title": "PortfolioSnapshot",
+      "description": "Point-in-time portfolio equity and margin snapshot.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "equity": { "type": "number" },
+        "availableBalance": { "type": "number" },
+        "usedMargin": { "type": "number" },
+        "unrealizedPnl": { "type": "number" },
+        "realizedPnl": { "type": "number" },
+        "timestamp": { "type": "integer" }
+      },
+      "required": ["ownerId", "equity", "availableBalance", "usedMargin", "timestamp"]
+    },
+    "RiskEvent": {
+      "title": "RiskEvent",
+      "description": "Immutable risk decision log entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "decision": { "type": "string", "enum": ["APPROVED", "REJECTED", "KILL_SWITCH"] },
+        "symbol": { "type": "string", "maxLength": 24 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "decision", "symbol", "reason", "createdAt"]
+    },
+    "SystemEvent": {
+      "title": "SystemEvent",
+      "description": "System monitoring, reconnection, and recovery event.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "level": { "type": "string", "enum": ["INFO", "WARN", "ERROR", "CRITICAL"] },
+        "component": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "level", "component", "message", "createdAt"]
+    },
+    "ExecutionLog": {
+      "title": "ExecutionLog",
+      "description": "Immutable execution lifecycle audit entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientOrderId": { "type": "string", "maxLength": 64 },
+        "stage": { "type": "string", "maxLength": 48 },
+        "detail": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientOrderId", "stage", "detail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Operator profile documents strictly isolated per user."
+    },
+    "/settings/{userId}": {
+      "schema": { "$ref": "#/entities/SystemSettings" },
+      "description": "Per-user risk and terminal preferences."
+    },
+    "/exchange_connections/{connectionId}": {
+      "schema": { "$ref": "#/entities/ExchangeConnection" },
+      "description": "Delta Exchange India testnet connection status records."
+    },
+    "/market_candles/{candleId}": {
+      "schema": { "$ref": "#/entities/MarketCandle" },
+      "description": "Normalized OHLCV candles persisted per operator."
+    },
+    "/market_ticks/{tickId}": {
+      "schema": { "$ref": "#/entities/MarketTick" },
+      "description": "Normalized ticker snapshots."
+    },
+    "/order_books/{bookId}": {
+      "schema": { "$ref": "#/entities/OrderBookSnapshot" },
+      "description": "Normalized Level 1 order book snapshots."
+    },
+    "/trading_signals/{signalId}": {
+      "schema": { "$ref": "#/entities/TradingSignal" },
+      "description": "Generated strategy signals."
+    },
+    "/ai_analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/AiAnalysis" },
+      "description": "Structured Gemini market analysis history."
+    },
+    "/strategies/{strategyId}": {
+      "schema": { "$ref": "#/entities/StrategyConfig" },
+      "description": "Strategy configuration and enable/disable state."
+    },
+    "/backtest_runs/{runId}": {
+      "schema": { "$ref": "#/entities/BacktestRun" },
+      "description": "Historical backtest simulation summaries."
+    },
+    "/backtest_trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/BacktestTrade" },
+      "description": "Simulated backtest trade records linked to backtest runs."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/DemoOrder" },
+      "description": "Demo order lifecycle records."
+    },
+    "/positions/{positionId}": {
+      "schema": { "$ref": "#/entities/DemoPosition" },
+      "description": "Demo position records."
+    },
+    "/portfolio_snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/PortfolioSnapshot" },
+      "description": "Point-in-time portfolio equity snapshots."
+    },
+    "/risk_events/{eventId}": {
+      "schema": { "$ref": "#/entities/RiskEvent" },
+      "description": "Immutable risk decision logs."
+    },
+    "/system_events/{eventId}": {
+      "schema": { "$ref": "#/entities/SystemEvent" },
+      "description": "Immutable system monitoring logs."
+    },
+    "/execution_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ExecutionLog" },
+      "description": "Immutable execution engine audit logs."
+    }
+  }
+}

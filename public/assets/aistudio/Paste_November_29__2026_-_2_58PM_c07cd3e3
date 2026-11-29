@@ -1,0 +1,1403 @@
+# APEX AI — COMPLETE AUTONOMOUS PROFIT-TARGET TRADING SYSTEM
+## MASTER PROJECT UPGRADE AND IMPLEMENTATION INSTRUCTION
+
+You are acting as a principal quantitative trading engineer, senior Python architect, AI/ML engineer, algorithmic trading researcher, exchange integration specialist, database engineer, cybersecurity engineer, and professional desktop application developer.
+
+Your responsibility is to transform my EXISTING APEX_AI project into a highly reliable, intelligent, automated cryptocurrency trading platform with a simple profit-target-based dashboard.
+
+This is NOT a request to create a new project from scratch.
+
+You MUST inspect, understand, preserve, improve, integrate, and complete the existing codebase.
+
+Do not replace working components unnecessarily.
+
+Do not generate a superficial prototype.
+
+Do not create a dashboard that only displays imaginary prices or simulated AI predictions.
+
+Build functional software with real market-data integration, validated trading decisions, exchange order management, independent risk controls, durable trade records, recovery mechanisms, and automated testing.
+
+The immediate implementation target is Delta Exchange DEMO/PAPER trading. Real-money order execution must remain disabled throughout this development phase.
+
+---
+
+# 1. THE MAIN OBJECTIVE
+
+I want an autonomous trading application in which the user does not need to manually analyse charts, calculate indicators, choose entry prices, or manage every individual trade.
+
+The user should only need to:
+
+1. Select a cryptocurrency.
+2. Enter a desired NET PROFIT TARGET per successful trade in Indian rupees.
+3. Select the number of trades or trading-session limit if required.
+4. Press START.
+
+Example:
+
+Cryptocurrency: BTC
+Profit target per successful trade: ₹50
+Maximum trades: 50
+Trading mode: DEMO
+Execution: AUTOMATIC
+
+The trading system must independently:
+
+- Receive live market information.
+- Analyse market conditions.
+- Identify potential trading opportunities.
+- Estimate whether the expected movement can produce the requested profit.
+- Calculate appropriate position quantity.
+- Estimate all trading costs.
+- Determine entry conditions.
+- Calculate stop-loss levels.
+- Calculate profit-taking levels.
+- Validate the opportunity using the risk engine.
+- Submit an order only after all validation succeeds.
+- Monitor the position continuously.
+- Modify or cancel orders when necessary.
+- Close positions when the exit conditions are satisfied.
+- Verify the final realized P&L.
+- Record the complete trade.
+- Search for another opportunity when permitted.
+- Stop automatically when the configured session limits are reached.
+
+The system must operate continuously while the user has enabled automatic trading.
+
+It must NEVER enter a trade simply because the user requested a particular profit amount.
+
+The target is an objective for trade selection and exit management, not an instruction to force the market to produce that amount.
+
+# 2. THE MOST IMPORTANT REQUIREMENT: PROFIT TARGET ENGINE
+
+Implement a dedicated Profit Target Engine.
+
+This engine must convert the user's rupee-denominated profit target into exchange-compatible trading parameters.
+
+Example:
+
+User target = ₹50 net profit.
+
+The engine must calculate:
+
+- Current INR conversion rate.
+- Contract specification.
+- Contract multiplier.
+- Minimum quantity.
+- Quantity increment.
+- Minimum notional value.
+- Expected entry price.
+- Expected exit price.
+- Expected maker/taker fees.
+- Funding costs where applicable.
+- Estimated spread.
+- Slippage allowance.
+- Expected gross P&L.
+- Expected net P&L.
+
+The engine must calculate the quantity required to achieve the desired target under a realistic price-movement scenario.
+
+General calculation:
+
+Gross P&L = Position quantity × Price movement × Contract multiplier.
+
+Net P&L = Gross P&L - Entry fees - Exit fees - Funding costs - Other applicable costs.
+
+For short positions, correctly reverse the direction of the price movement.
+
+For inverse, quanto, linear, or other contract types, use the exchange's actual contract-specific P&L formula. Never apply a generic linear formula to an incompatible contract.
+
+For INR conversion:
+
+Net INR P&L = Net quote-currency P&L × Verified conversion rate.
+
+Do not assume USD and INR are equal or use a permanently hardcoded conversion rate.
+
+The engine must use actual exchange instrument metadata and the correct settlement currency.
+
+IMPORTANT:
+
+The user requests ₹50 net profit, not ₹50 gross profit.
+
+The engine must distinguish:
+
+1. Gross target.
+2. Estimated net target.
+3. Actual realized net profit.
+
+A trade is considered successful only when its verified realized net P&L meets or exceeds the configured target.
+
+If the required position size violates risk limits, the system must reject the trade.
+
+Never increase leverage or position size recklessly to force the target.
+
+If the target is mathematically impractical under current market conditions, display:
+
+"Target currently unavailable under safe trading conditions."
+
+Do not fabricate an achievable target.
+
+# 3. DASHBOARD — EXTREMELY SIMPLE USER EXPERIENCE
+
+Build a professional desktop dashboard using the existing project's appropriate desktop framework. Preserve PySide6/PyQtGraph if already integrated.
+
+The dashboard must have a modern, clean, premium financial-terminal appearance.
+
+The primary screen should contain:
+
+A. CRYPTOCURRENCY SELECTION
+
+Allow supported exchange instruments to be selected.
+
+Initial instruments:
+- BTC
+- ETH
+- SOL, only after instrument validation.
+
+Display:
+- Trading pair.
+- Live market price.
+- Bid and ask.
+- Spread.
+- Market-data connection status.
+- Instrument availability.
+
+Do not assume every symbol is supported by the exchange.
+
+B. PROFIT TARGET
+
+Provide a simple rupee input.
+
+Example:
+₹50
+
+Allow other values, including ₹10, ₹25, ₹100, ₹250, ₹500, etc., subject to minimum practical trading requirements.
+
+This value means desired net realized profit per successful trade.
+
+C. TRADE LIMIT
+
+Allow a maximum trade count.
+
+Example:
+50 trades.
+
+Interpret this as a maximum number of completed trading attempts or trades, with the exact counting rule clearly displayed.
+
+Do not confuse:
+- Maximum number of trades.
+- Number of profitable trades.
+- Total desired session profit.
+
+D. START / PAUSE / STOP
+
+START:
+Starts autonomous opportunity detection and permitted demo execution.
+
+PAUSE:
+Prevents new entries while continuing to manage existing positions.
+
+STOP:
+Cancels eligible open entry orders, prevents new entries, and follows the configured safe position-exit procedure.
+
+EMERGENCY STOP:
+Immediately disables new order submissions, cancels outstanding entry orders, and initiates the safest available position-management procedure.
+
+Never simply terminate the application while positions are open.
+
+E. LIVE PERFORMANCE
+
+Display:
+
+- Session starting balance.
+- Available balance.
+- Current equity.
+- Realized profit.
+- Unrealized profit/loss.
+- Total fees.
+- Net session P&L.
+- Completed trades.
+- Winning trades.
+- Losing trades.
+- Win rate.
+- Maximum drawdown.
+- Current open positions.
+- Current trading status.
+- Last successful trade.
+- Last rejected trade and reason.
+
+F. ACTIVITY MONITOR
+
+Display chronological events:
+
+- Market data received.
+- AI analysis completed.
+- Opportunity detected.
+- Strategy validation completed.
+- Risk validation passed or rejected.
+- Order submitted.
+- Order acknowledged.
+- Order filled.
+- Stop-loss updated.
+- Position closed.
+- Actual P&L verified.
+
+Provide understandable rejection reasons.
+
+The dashboard must never display a trade as profitable before the exchange confirms its final result.
+
+# 4. AUTONOMOUS TRADING ORCHESTRATOR
+
+Build a central Trading Orchestrator.
+
+It coordinates all trading components.
+
+Required lifecycle:
+
+INITIALIZE
+→ VALIDATE CONFIGURATION
+→ CONNECT TO EXCHANGE DEMO
+→ VERIFY ACCOUNT
+→ LOAD INSTRUMENT METADATA
+→ SYNCHRONIZE CLOCK
+→ START MARKET DATA
+→ VERIFY DATA QUALITY
+→ ANALYSE MARKET
+→ GENERATE OPPORTUNITIES
+→ VALIDATE STRATEGY
+→ CALCULATE POSITION SIZE
+→ RUN RISK GATE
+→ SUBMIT ORDER
+→ VERIFY EXECUTION
+→ MONITOR POSITION
+→ MANAGE EXIT
+→ RECONCILE EXCHANGE STATE
+→ VERIFY REALIZED P&L
+→ RECORD TRADE
+→ WAIT FOR NEXT OPPORTUNITY.
+
+Every transition must have a defined state.
+
+Do not allow invalid state transitions.
+
+Use explicit state management rather than uncontrolled background loops.
+
+Required states:
+
+- STOPPED
+- INITIALIZING
+- CONNECTING
+- READY
+- ANALYSING
+- OPPORTUNITY_FOUND
+- RISK_VALIDATION
+- ORDER_PENDING
+- POSITION_OPEN
+- EXIT_PENDING
+- RECONCILING
+- PAUSED
+- ERROR
+- EMERGENCY_STOP
+
+The orchestrator must prevent duplicate simultaneous orders for the same intended position.
+
+Implement asynchronous execution where appropriate.
+
+Ensure the user interface never freezes during market-data processing or trading.
+
+# 5. MARKET DATA ENGINE
+
+Improve the existing Delta Exchange market-data integration.
+
+Use authenticated REST endpoints only where required.
+
+Use the exchange's supported WebSocket streams for live market updates.
+
+Validate the exact current exchange API documentation before using endpoints or parameters.
+
+Collect and normalize:
+
+- Last traded price.
+- Best bid.
+- Best ask.
+- Bid/ask quantities.
+- Order-book depth.
+- Trade volume.
+- OHLCV candles.
+- Open interest when available.
+- Funding rate when available.
+- Mark price.
+- Index price.
+- Exchange timestamps.
+
+Support multiple candle intervals where available:
+
+- 1 minute
+- 3 minutes
+- 5 minutes
+- 15 minutes
+- 30 minutes
+- 1 hour
+- 4 hours
+
+Implement:
+
+- Reconnection with exponential backoff.
+- Heartbeat monitoring.
+- Stale-data detection.
+- Sequence validation where supported.
+- Duplicate-event detection.
+- Out-of-order-event handling.
+- Timestamp normalization.
+- Missing-candle detection.
+- Candle finalization.
+- Historical candle backfill.
+- REST/WebSocket consistency checks.
+
+Never make trading decisions using stale, incomplete, or corrupted data.
+
+When market data becomes unreliable:
+
+1. Block new entries.
+2. Preserve existing position management.
+3. Attempt reconnection.
+4. Reconcile current exchange state.
+5. Resume only after data validation succeeds.
+
+Do not silently replace missing values with fabricated market prices.
+
+# 6. MARKET ANALYSIS ENGINE
+
+Create an independent Market Analysis Engine.
+
+It must analyse market structure and identify conditions where a trade has a reasonable expected value.
+
+Use a multi-timeframe approach.
+
+Suggested hierarchy:
+
+1-minute: execution timing.
+3-minute: short-term momentum.
+5-minute: entry confirmation.
+15-minute: intraday trend.
+1-hour: larger market direction.
+4-hour: broader market context.
+
+Calculate and validate:
+
+- EMA 9.
+- EMA 20.
+- EMA 50.
+- EMA 200.
+- RSI.
+- MACD.
+- VWAP.
+- ATR.
+- Bollinger Bands.
+- ADX.
+- Volume moving averages.
+- Stochastic RSI where justified.
+- Support and resistance.
+- Swing highs and lows.
+- Price momentum.
+- Market volatility.
+- Order-book imbalance.
+- Spread.
+- Volume profile where sufficient data exists.
+
+Indicators must be calculated from validated candle data.
+
+Avoid look-ahead bias.
+
+Avoid using incomplete candles as if they were finalized candles.
+
+Detect:
+
+- Strong bullish trends.
+- Strong bearish trends.
+- Sideways markets.
+- Breakouts.
+- Failed breakouts.
+- Pullbacks.
+- Reversals.
+- High-volatility conditions.
+- Low-liquidity conditions.
+- Abnormal spread conditions.
+
+The system must be able to decide:
+
+BUY / LONG
+SELL / SHORT
+WAIT
+NO TRADE
+
+WAIT and NO TRADE are valid and often preferable decisions.
+
+# 7. AI AND MACHINE LEARNING IMPROVEMENT
+
+Improve the existing prediction infrastructure without introducing unnecessary complexity.
+
+Use deterministic baseline models first.
+
+Evaluate suitable machine-learning models such as:
+
+- Logistic Regression.
+- Random Forest.
+- XGBoost.
+- LightGBM.
+- Gradient Boosting.
+- LSTM.
+- GRU.
+- Transformer-based time-series models, only where sufficient data and evaluation justify them.
+
+Do not install every model simply to make the project appear advanced.
+
+Use an ensemble only when it demonstrates measurable out-of-sample improvement.
+
+The prediction system must estimate:
+
+- Directional probability.
+- Expected price movement.
+- Expected volatility.
+- Expected holding period.
+- Probability of reaching the target before the stop-loss.
+- Expected transaction costs.
+- Estimated net reward-to-risk ratio.
+
+Predictions must be calibrated and evaluated.
+
+Do not display arbitrary confidence values.
+
+For example, a prediction saying 90% confidence must be backed by historical calibration evidence.
+
+Use:
+
+- Time-series cross-validation.
+- Walk-forward testing.
+- Out-of-sample testing.
+- Purged validation where appropriate.
+- Feature leakage detection.
+- Model drift monitoring.
+- Prediction calibration.
+- Benchmark comparisons.
+
+Maintain a model registry with:
+
+- Model version.
+- Training dataset period.
+- Training timestamp.
+- Feature definitions.
+- Validation results.
+- Out-of-sample performance.
+- Model status.
+
+Never automatically deploy a newly trained model just because its training accuracy is high.
+
+# 8. GEMINI AI REASONING ENGINE
+
+Retain and improve the existing Gemini integration.
+
+Gemini must operate as an advisory intelligence component.
+
+Its responsibilities:
+
+- Interpret structured market conditions.
+- Summarize market regimes.
+- Identify possible conflicting signals.
+- Analyse relevant market news.
+- Explain volatility conditions.
+- Generate structured reasoning.
+- Produce trade-analysis reports.
+- Identify potential abnormal conditions.
+
+Gemini must NOT:
+
+- Invent current prices.
+- Invent historical data.
+- Calculate authoritative exchange balances.
+- Directly submit exchange orders.
+- Access API secret keys.
+- Override the risk engine.
+- Bypass strategy validation.
+- Change maximum-loss settings.
+- Force a trade because the user requested a profit target.
+
+The deterministic strategy engine and risk engine must remain authoritative.
+
+Use a strict structured response schema.
+
+Example:
+
+{
+  "market_regime": "trending_up",
+  "suggested_bias": "bullish",
+  "reasoning": "Structured explanation",
+  "risk_flags": [],
+  "data_quality": "valid",
+  "recommendation": "WAIT",
+  "confidence": 0.0
+}
+
+Validate all model responses.
+
+Reject malformed or unsupported outputs.
+
+Set timeouts, retry limits, and fallback behaviour.
+
+If Gemini is unavailable, the deterministic trading system may continue only if all required independent validation conditions are satisfied. Otherwise, it must wait.
+
+# 9. STRATEGY ENGINE
+
+Build an independent strategy engine.
+
+Evaluate multiple strategy families:
+
+A. Trend-following strategy.
+
+B. Momentum strategy.
+
+C. VWAP reversion strategy.
+
+D. Breakout strategy.
+
+E. Pullback continuation strategy.
+
+F. Mean-reversion strategy.
+
+G. Volatility expansion strategy.
+
+Each strategy must have explicit:
+
+- Entry conditions.
+- Exit conditions.
+- Stop-loss rules.
+- Profit-taking rules.
+- Invalidating conditions.
+- Market-regime restrictions.
+- Expected costs.
+- Backtesting results.
+
+Do not combine conflicting strategies blindly.
+
+Use regime-aware strategy selection.
+
+For example:
+
+Strong trend:
+Prioritize validated trend-following opportunities.
+
+Sideways market:
+Consider only validated mean-reversion opportunities.
+
+High volatility:
+Apply stricter position-size and slippage restrictions.
+
+Low liquidity:
+Reject the opportunity.
+
+Uncertain market:
+Wait.
+
+Require evidence that a strategy performs after fees and realistic execution costs.
+
+# 10. TARGET-AWARE ENTRY AND EXIT ENGINE
+
+This is a critical component.
+
+The user enters a desired net profit target.
+
+The engine must estimate whether the trade has sufficient potential to achieve it.
+
+Example:
+
+Target: ₹50.
+
+The system estimates:
+
+- Entry price.
+- Position quantity.
+- Expected exit price.
+- Entry fees.
+- Exit fees.
+- Slippage.
+- Funding.
+- Expected net P&L.
+
+The system should determine the required favourable price movement using actual contract specifications.
+
+Before entry, calculate the expected stop-loss amount and reward-to-risk ratio.
+
+If the requested target requires an excessive price movement, reject the opportunity.
+
+If the stop-loss risk is too large relative to the expected reward, reject the opportunity.
+
+Use dynamic ATR-informed stops where validated.
+
+Avoid placing stop-loss orders inside normal market noise without evidence.
+
+Use appropriate exchange-native protective orders when supported.
+
+If protective orders cannot be verified, do not treat the position as safely protected.
+
+Support:
+
+- Target-based take-profit.
+- Stop-loss.
+- Trailing stop when validated.
+- Partial exits when compatible with position accounting.
+- Time-based exits.
+- Invalidated-signal exits.
+- Emergency exits.
+
+Do not move a stop-loss farther away merely to avoid recording a loss.
+
+Never remove protective orders without an approved replacement.
+
+# 11. POSITION SIZING AND RISK ENGINE
+
+The risk engine must be independent of Gemini and the prediction models.
+
+It must have final authority to approve or reject every entry.
+
+Required controls:
+
+- Maximum position size.
+- Maximum account exposure.
+- Maximum leverage.
+- Maximum loss per trade.
+- Maximum daily loss.
+- Maximum session drawdown.
+- Maximum consecutive losses.
+- Maximum number of open positions.
+- Maximum number of trading attempts.
+- Minimum available balance.
+- Minimum reward-to-risk ratio.
+- Maximum acceptable spread.
+- Maximum slippage.
+- Minimum liquidity.
+- Maximum funding-cost exposure.
+
+Initial development defaults:
+
+- Demo trading only.
+- 1x leverage.
+- One open position at a time.
+- No martingale.
+- No uncontrolled averaging down.
+- No loss-recovery doubling.
+- No automatic leverage escalation.
+- No unlimited retries.
+- No trading with invalid data.
+
+The system must never increase risk simply because previous trades lost money.
+
+The risk engine must calculate position quantity using the smallest of:
+
+1. Target-compatible quantity.
+2. Risk-budget-compatible quantity.
+3. Exposure-limit-compatible quantity.
+4. Exchange-maximum-compatible quantity.
+
+If no valid quantity satisfies the constraints, reject the trade.
+
+# 12. CONTINUOUS AUTONOMOUS TRADING
+
+Implement the repeated trading loop.
+
+Example user configuration:
+
+Coin: BTC
+Target per successful trade: ₹50
+Maximum attempts: 50
+Mode: DEMO
+
+The system must:
+
+1. Search for a valid opportunity.
+2. Wait when conditions are unsuitable.
+3. Execute when all gates approve.
+4. Manage the open position.
+5. Close according to the approved exit conditions.
+6. Verify exchange-reported P&L.
+7. Record the result.
+8. Check remaining session risk.
+9. Search for the next opportunity.
+
+Continue only while all session and risk conditions remain valid.
+
+The user must not need to manually initiate each individual trade.
+
+However, autonomous trading must never mean unlimited trading.
+
+When any safety threshold is reached, stop opening new positions.
+
+The system must distinguish between:
+
+- Completed profitable trade.
+- Completed losing trade.
+- Partially filled order.
+- Cancelled order.
+- Rejected order.
+- Unfilled order.
+- Open position.
+- Unknown execution status.
+
+Never count a rejected order as a completed trade.
+
+Never count an unfilled order as a successful trade.
+
+# 13. ORDER EXECUTION ENGINE
+
+Improve the existing Delta Exchange order-management system.
+
+Verify the current exchange API documentation before implementation.
+
+Implement:
+
+- Instrument validation.
+- Balance validation.
+- Order quantity validation.
+- Tick-size validation.
+- Minimum order validation.
+- Limit orders.
+- Market orders only when permitted by risk rules.
+- Order acknowledgement.
+- Partial-fill tracking.
+- Cancellation.
+- Order replacement.
+- Execution reports.
+- Position verification.
+- Reduce-only exits where supported.
+- Protective order management.
+- Idempotency.
+- Retry safety.
+- Exchange reconciliation.
+
+Never assume that sending an order request means the order was filled.
+
+After every submission, verify the exchange's response and actual order state.
+
+Prevent duplicate orders during:
+
+- Network retries.
+- Application restarts.
+- WebSocket disconnections.
+- Exchange response timeouts.
+- Partial failures.
+
+If order status is unknown, reconcile with the exchange before submitting another order.
+
+Do not retry blindly.
+
+# 14. EXCHANGE STATE RECONCILIATION
+
+The exchange is the authoritative source for actual balances, orders, fills, and positions.
+
+Implement regular reconciliation.
+
+Compare:
+
+- Local open orders versus exchange open orders.
+- Local positions versus exchange positions.
+- Local fills versus exchange executions.
+- Local balances versus exchange balances.
+- Local order states versus exchange order states.
+
+If discrepancies exist:
+
+1. Stop new entries.
+2. Record the discrepancy.
+3. Fetch authoritative exchange state.
+4. Rebuild local state safely.
+5. Preserve audit history.
+6. Resume only when reconciliation succeeds.
+
+Do not silently overwrite contradictory trade records.
+
+# 15. DATABASE AND DURABLE JOURNAL
+
+Preserve the existing SQLite and SQLAlchemy infrastructure unless a specific technical requirement justifies an upgrade.
+
+Persist:
+
+- Market candles.
+- Market snapshots.
+- Predictions.
+- Strategy decisions.
+- Risk decisions.
+- Submitted orders.
+- Exchange acknowledgements.
+- Fills.
+- Positions.
+- Closed trades.
+- Realized P&L.
+- Fees.
+- Funding.
+- Session configurations.
+- Model versions.
+- Application errors.
+- Recovery events.
+- Audit events.
+
+Every trade must have a unique identifier.
+
+Use UTC timestamps internally.
+
+Store financial quantities using Decimal or an appropriately precise database representation.
+
+Avoid binary floating-point arithmetic for financial accounting.
+
+Use transactions where needed.
+
+Implement schema migrations safely.
+
+Preserve the existing durable journal.
+
+Never delete the existing recovery history during an upgrade.
+
+# 16. CRASH RECOVERY AND RESTART SAFETY
+
+The system must recover safely after:
+
+- Windows shutdown.
+- Application crash.
+- Internet disconnection.
+- Exchange WebSocket failure.
+- REST timeout.
+- Database interruption.
+- Computer restart.
+- Unexpected process termination.
+
+On startup:
+
+1. Read the durable journal.
+2. Load the last saved session.
+3. Connect to the exchange.
+4. Fetch current balances.
+5. Fetch open orders.
+6. Fetch open positions.
+7. Fetch recent fills.
+8. Reconcile all state.
+9. Restore valid monitoring tasks.
+10. Block entries until reconciliation is complete.
+
+Never assume there are no open positions just because the application restarted.
+
+Never reopen an old trade blindly.
+
+# 17. BACKTESTING AND STRATEGY VALIDATION
+
+Improve the existing backtesting infrastructure.
+
+Use realistic assumptions:
+
+- Trading fees.
+- Spread.
+- Slippage.
+- Funding.
+- Execution delay.
+- Partial fills where modelled.
+- Exchange quantity rules.
+
+Prevent:
+
+- Look-ahead bias.
+- Survivorship bias.
+- Data leakage.
+- Unrealistic fill assumptions.
+- Overfitting.
+
+Measure:
+
+- Net profitability.
+- Win rate.
+- Profit factor.
+- Expectancy.
+- Maximum drawdown.
+- Average win.
+- Average loss.
+- Sharpe ratio.
+- Sortino ratio.
+- Number of trades.
+- Consecutive losses.
+- Performance by market regime.
+
+A strategy must pass out-of-sample and walk-forward testing before being considered eligible for demo execution.
+
+Do not claim that historical profitability guarantees future profitability.
+
+# 18. PERFORMANCE MONITORING
+
+Build a separate performance engine.
+
+Calculate actual trading performance using verified exchange executions.
+
+Show:
+
+- Gross realized P&L.
+- Net realized P&L.
+- Fees.
+- Funding.
+- Unrealized P&L.
+- Session return.
+- Win rate.
+- Profit factor.
+- Maximum drawdown.
+- Average holding period.
+- Target achievement percentage.
+
+Provide a clear separation between:
+
+Predicted profit.
+Expected profit.
+Unrealized profit.
+Realized gross profit.
+Realized net profit.
+
+Never mix them.
+
+# 19. SECURITY
+
+Implement strict credential protection.
+
+- Never hardcode exchange credentials.
+- Never commit API secrets to GitHub.
+- Never send API secrets to Gemini.
+- Never display full secrets in logs.
+- Use environment variables or secure local credential storage.
+- Use least-privilege API permissions.
+- Disable withdrawal permissions.
+- Use separate demo credentials.
+- Redact sensitive information from exceptions.
+- Validate all external responses.
+
+Real-money API execution must remain disabled in this development phase.
+
+# 20. RELIABILITY AND ERROR HANDLING
+
+Every major module must implement structured error handling.
+
+Do not use empty exception handlers.
+
+Do not silently swallow failures.
+
+Use structured logs with:
+
+- Timestamp.
+- Module.
+- Severity.
+- Event.
+- Error category.
+- Trace identifier.
+- Related order or trade ID.
+
+Implement appropriate retry policies.
+
+Use circuit breakers for failing external services.
+
+Protect against uncontrolled retry loops.
+
+Use graceful shutdown.
+
+Do not allow the GUI to block while waiting for network operations.
+
+# 21. PROJECT ARCHITECTURE
+
+Inspect the actual existing folder structure before deciding what to change.
+
+Retain existing working modules.
+
+Maintain separation between:
+
+core/
+data_engine/
+prediction/
+agents/
+strategies/
+execution/
+risk/
+research/
+backtesting/
+database/
+monitoring/
+desktop/
+scripts/
+tests/
+
+These are architectural responsibilities, not instructions to blindly recreate existing folders.
+
+Avoid circular imports.
+
+Use clear interfaces and dependency injection.
+
+Keep exchange-specific code isolated from strategy logic.
+
+The UI must communicate with the orchestrator through defined application interfaces, not directly submit exchange orders.
+
+The execution engine must not be able to bypass the risk engine.
+
+# 22. TESTING REQUIREMENTS
+
+Create and run comprehensive tests.
+
+Required test categories:
+
+A. Unit tests.
+
+B. Integration tests.
+
+C. Exchange API tests.
+
+D. WebSocket tests.
+
+E. Database tests.
+
+F. Persistence tests.
+
+G. Recovery tests.
+
+H. Strategy tests.
+
+I. Risk-engine tests.
+
+J. Position-sizing tests.
+
+K. Profit-target calculation tests.
+
+L. Fee-calculation tests.
+
+M. Order-management tests.
+
+N. Reconciliation tests.
+
+O. Dashboard tests.
+
+P. Long-running stability tests.
+
+Critical scenarios:
+
+- Target of ₹50.
+- Target of ₹100.
+- Target smaller than the minimum viable trade.
+- Insufficient balance.
+- Excessive position size.
+- Excessive spread.
+- High volatility.
+- Stale market data.
+- WebSocket disconnection.
+- REST timeout.
+- Partial order fill.
+- Rejected order.
+- Duplicate order attempt.
+- Stop-loss execution.
+- Take-profit execution.
+- Unexpected position.
+- Database interruption.
+- Application crash during an open position.
+- Daily loss threshold reached.
+- Consecutive loss threshold reached.
+- Gemini unavailable.
+- Invalid AI response.
+- Exchange reconciliation failure.
+
+Verify that the system refuses unsafe trades.
+
+A passing test must demonstrate actual behaviour, not merely that a function returns without an exception.
+
+# 23. USER INTERFACE REQUIREMENTS
+
+Build a simple but professional trading dashboard.
+
+The home screen should prioritize:
+
+1. Coin selection.
+2. Rupee profit target.
+3. Maximum trade count.
+4. Start button.
+5. Pause button.
+6. Stop button.
+7. Emergency stop.
+8. Live session profit.
+9. Current trade.
+10. Trading status.
+
+Provide a secondary detailed analytics view.
+
+Do not overload the primary screen with technical indicators.
+
+The dashboard should be understandable even to a user who does not understand technical analysis.
+
+Show meaningful explanations when the bot is waiting.
+
+Examples:
+
+"Waiting for a valid entry."
+
+"Market volatility is too high."
+
+"Target is not achievable within current risk limits."
+
+"Spread exceeds the permitted threshold."
+
+"Daily loss limit reached. Trading paused."
+
+"Position successfully closed. Actual net P&L: ₹52.30."
+
+Use real backend values only.
+
+# 24. DEVELOPMENT EXECUTION PLAN
+
+Work in carefully controlled phases.
+
+PHASE 1 — PROJECT AUDIT
+
+- Inspect the entire existing repository.
+- Read existing modules.
+- Identify completed functionality.
+- Identify broken functionality.
+- Identify duplicate components.
+- Identify missing components.
+- Run existing tests.
+- Record the baseline.
+
+Do not modify files until the audit is complete.
+
+PHASE 2 — PROFIT TARGET ENGINE
+
+- Implement accurate INR conversion.
+- Implement contract-specific P&L.
+- Implement fees and slippage calculations.
+- Implement target-compatible position sizing.
+- Add unit tests.
+
+PHASE 3 — RISK ENGINE
+
+- Integrate position limits.
+- Integrate stop-loss calculations.
+- Integrate daily loss controls.
+- Integrate exposure controls.
+- Add rejection reasons.
+- Test all risk scenarios.
+
+PHASE 4 — AUTONOMOUS ORCHESTRATOR
+
+- Connect market data.
+- Connect analysis.
+- Connect strategy selection.
+- Connect risk approval.
+- Connect order management.
+- Connect monitoring.
+- Connect reconciliation.
+- Connect durable state.
+
+PHASE 5 — DASHBOARD
+
+- Build the simple target-input screen.
+- Add coin selection.
+- Add maximum trade count.
+- Add automatic trading controls.
+- Add live P&L.
+- Add activity monitor.
+- Connect it to the actual backend.
+
+PHASE 6 — INTEGRATION
+
+Verify the entire pipeline from market data to verified closed trades.
+
+PHASE 7 — TESTING
+
+Run the complete test suite.
+
+Run demo exchange tests.
+
+Run extended stability tests.
+
+Run restart recovery tests.
+
+PHASE 8 — DEMO TRADING VALIDATION
+
+Use Delta Exchange demo credentials only.
+
+Observe real market feeds and demo order execution.
+
+Do not claim readiness based only on successful backtests.
+
+Validate real exchange acknowledgements, fills, protective orders, fees, P&L, and recovery.
+
+# 25. STRICT DEVELOPMENT RULES
+
+1. Do not recreate the project.
+2. Do not delete existing working files.
+3. Do not overwrite completed modules without examining them.
+4. Do not introduce unnecessary dependencies.
+5. Do not invent exchange API endpoints.
+6. Do not invent market data.
+7. Do not fabricate AI confidence.
+8. Do not assume orders are filled.
+9. Do not assume target profits are guaranteed.
+10. Do not bypass the risk engine.
+11. Do not enable live-money execution.
+12. Do not use martingale or unlimited averaging.
+13. Do not use unverified trading signals.
+14. Do not store secrets in source code.
+15. Do not mark a phase complete without running its tests.
+16. Do not replace passing tests with weaker tests.
+17. Do not hide failures.
+18. Do not claim that an untested feature is complete.
+19. Do not make all modules dependent on Gemini.
+20. Preserve the existing durable journal, recovery system, database persistence, WebSocket functionality, and clean shutdown.
+
+# 26. DEFINITION OF COMPLETE
+
+The project is considered demo-ready only when the following workflow works:
+
+USER OPENS DASHBOARD
+
+↓
+
+SELECTS BTC
+
+↓
+
+ENTERS ₹50 NET PROFIT TARGET
+
+↓
+
+SELECTS MAXIMUM 50 TRADING ATTEMPTS
+
+↓
+
+PRESSES START
+
+↓
+
+SYSTEM RECEIVES AND VALIDATES LIVE MARKET DATA
+
+↓
+
+ANALYSIS ENGINE IDENTIFIES AN OPPORTUNITY
+
+↓
+
+STRATEGY ENGINE VALIDATES THE ENTRY
+
+↓
+
+PROFIT TARGET ENGINE CALCULATES TARGET AND QUANTITY
+
+↓
+
+RISK ENGINE APPROVES OR REJECTS
+
+↓
+
+EXECUTION ENGINE SUBMITS DEMO ORDER
+
+↓
+
+EXCHANGE CONFIRMS THE EXECUTION
+
+↓
+
+SYSTEM MONITORS THE OPEN POSITION
+
+↓
+
+SYSTEM EXECUTES THE VALIDATED EXIT
+
+↓
+
+EXCHANGE CONFIRMS THE CLOSED POSITION
+
+↓
+
+SYSTEM CALCULATES ACTUAL NET P&L
+
+↓
+
+DATABASE STORES THE COMPLETE TRADE
+
+↓
+
+SYSTEM CHECKS SESSION LIMITS
+
+↓
+
+SYSTEM SEARCHES FOR THE NEXT OPPORTUNITY
+
+This process continues automatically until:
+
+- Maximum attempts reached.
+- User pauses or stops.
+- Daily loss limit reached.
+- Session drawdown limit reached.
+- Consecutive-loss limit reached.
+- Market data becomes unsafe.
+- Exchange connection becomes unreliable.
+- A reconciliation failure occurs.
+- Another safety condition requires trading to stop.
+
+# 27. FINAL INSTRUCTIONS TO THE CODING AGENT
+
+Do not respond with only an architecture explanation.
+
+Actually inspect and improve the existing APEX_AI repository.
+
+Start with the project audit.
+
+Then implement the missing functionality in the correct dependency order.
+
+For every phase:
+
+1. Explain what you found.
+2. Identify the exact files requiring changes.
+3. Make the changes.
+4. Run the relevant tests.
+5. Report the test results.
+6. Identify remaining issues.
+7. Continue to the next phase.
+
+Work directly with the existing Windows Python 3.11 project.
+
+Preserve the existing virtual environment and dependency compatibility.
+
+Provide PowerShell commands whenever manual execution is necessary.
+
+Do not require Google AI Studio.
+
+Do not ask me to manually create every file if you can safely create or modify it through the available development environment.
+
+Do not stop after producing the dashboard.
+
+The dashboard must operate the actual autonomous trading backend.
+
+Do not stop after connecting Gemini.
+
+The deterministic trading engine must function independently.
+
+Do not stop after successful backtesting.
+
+Validate the complete DEMO execution lifecycle.
+
+At the end, provide:
+
+- Completed functionality.
+- Remaining functionality.
+- Exact test results.
+- Known limitations.
+- Demo exchange connection status.
+- Dashboard launch command.
+- Configuration instructions.
+- Recovery instructions.
+- A clear declaration of whether the application is demo-ready.
+
+MOST IMPORTANT:
+
+My intended product is a simple profit-target-driven autonomous trading application.
+
+I should be able to select a cryptocurrency, enter ₹50, choose a trade limit, and start the autonomous system.
+
+The software should handle the technical work automatically while its independent risk engine protects the account.
+
+Build this as a reliable engineering system, not a profit-guarantee machine.
+
+BEGIN WITH THE EXISTING PROJECT AUDIT NOW.

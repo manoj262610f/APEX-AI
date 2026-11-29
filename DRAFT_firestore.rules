@@ -1,0 +1,450 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'manojreddy8022@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && data.role in ['operator', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSystemSettings(data) {
+      return data.keys().hasAll(['ownerId', 'tradingMode', 'defaultSymbol', 'defaultTimeframe', 'theme', 'killSwitchActive', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'tradingMode', 'defaultSymbol', 'defaultTimeframe', 'theme',
+          'maxDailyLossPct', 'maxDrawdownPct', 'maxPositionSizeUsd', 'maxLeverage',
+          'maxOpenPositions', 'perTradeRiskPct', 'killSwitchActive', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.tradingMode == 'DEMO'
+        && data.defaultSymbol is string && data.defaultSymbol.size() >= 2 && data.defaultSymbol.size() <= 24
+        && data.defaultTimeframe in ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '1d', '1w']
+        && data.theme in ['dark', 'light']
+        && (!('maxDailyLossPct' in data) || (data.maxDailyLossPct is number && data.maxDailyLossPct > 0 && data.maxDailyLossPct <= 50))
+        && (!('maxDrawdownPct' in data) || (data.maxDrawdownPct is number && data.maxDrawdownPct > 0 && data.maxDrawdownPct <= 80))
+        && (!('maxPositionSizeUsd' in data) || (data.maxPositionSizeUsd is number && data.maxPositionSizeUsd > 0 && data.maxPositionSizeUsd <= 1000000))
+        && (!('maxLeverage' in data) || (data.maxLeverage is number && data.maxLeverage >= 1 && data.maxLeverage <= 25))
+        && (!('maxOpenPositions' in data) || (data.maxOpenPositions is int && data.maxOpenPositions >= 1 && data.maxOpenPositions <= 20))
+        && (!('perTradeRiskPct' in data) || (data.perTradeRiskPct is number && data.perTradeRiskPct > 0 && data.perTradeRiskPct <= 10))
+        && data.killSwitchActive is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExchangeConnection(data) {
+      return data.keys().hasAll(['ownerId', 'exchange', 'restStatus', 'wsStatus', 'readOnly', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'exchange', 'restStatus', 'wsStatus', 'readOnly', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.exchange == 'DELTA_INDIA_TESTNET'
+        && data.restStatus in ['connected', 'degraded', 'disconnected']
+        && data.wsStatus in ['connected', 'reconnecting', 'disconnected']
+        && data.readOnly is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMarketCandle(data) {
+      return data.keys().hasAll(['ownerId', 'symbol', 'timeframe', 'timestamp', 'open', 'high', 'low', 'close', 'volume', 'source'])
+        && data.keys().hasOnly(['ownerId', 'symbol', 'timeframe', 'timestamp', 'open', 'high', 'low', 'close', 'volume', 'source'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.timeframe in ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '1d', '1w']
+        && data.timestamp is int && data.timestamp > 0
+        && data.open is number && data.high is number && data.low is number && data.close is number
+        && data.volume is number && data.volume >= 0
+        && data.high >= data.low
+        && data.source in ['rest_backfill', 'ws_live'];
+    }
+
+    function isValidMarketTick(data) {
+      return data.keys().hasAll(['ownerId', 'symbol', 'lastPrice', 'markPrice', 'timestamp'])
+        && data.keys().hasOnly(['ownerId', 'symbol', 'lastPrice', 'markPrice', 'volume24h', 'timestamp'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.lastPrice is number && data.lastPrice > 0
+        && data.markPrice is number && data.markPrice > 0
+        && (!('volume24h' in data) || (data.volume24h is number && data.volume24h >= 0))
+        && data.timestamp is int && data.timestamp > 0;
+    }
+
+    function isValidOrderBookSnapshot(data) {
+      return data.keys().hasAll(['ownerId', 'symbol', 'bestBid', 'bestAsk', 'timestamp'])
+        && data.keys().hasOnly(['ownerId', 'symbol', 'bestBid', 'bestBidSize', 'bestAsk', 'bestAskSize', 'timestamp'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.bestBid is number && data.bestBid > 0
+        && data.bestAsk is number && data.bestAsk > 0
+        && (!('bestBidSize' in data) || (data.bestBidSize is number && data.bestBidSize >= 0))
+        && (!('bestAskSize' in data) || (data.bestAskSize is number && data.bestAskSize >= 0))
+        && data.timestamp is int && data.timestamp > 0;
+    }
+
+    function isValidTradingSignal(data) {
+      return data.keys().hasAll(['ownerId', 'symbol', 'direction', 'entryPrice', 'stopLoss', 'takeProfit', 'strategyName', 'timestamp'])
+        && data.keys().hasOnly(['ownerId', 'symbol', 'direction', 'entryPrice', 'stopLoss', 'takeProfit', 'riskRewardRatio', 'strategyName', 'timeframe', 'timestamp'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.direction in ['BUY', 'SELL', 'HOLD']
+        && data.entryPrice is number && data.stopLoss is number && data.takeProfit is number
+        && (!('riskRewardRatio' in data) || data.riskRewardRatio is number)
+        && data.strategyName is string && data.strategyName.size() >= 1 && data.strategyName.size() <= 80
+        && (!('timeframe' in data) || (data.timeframe is string && data.timeframe.size() <= 10))
+        && data.timestamp is int && data.timestamp > 0;
+    }
+
+    function isValidAiAnalysis(data) {
+      return data.keys().hasAll(['ownerId', 'symbol', 'market_regime', 'direction', 'confidence', 'recommendation', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'symbol', 'market_regime', 'direction', 'confidence', 'recommendation', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.market_regime is string && data.market_regime.size() >= 1 && data.market_regime.size() <= 64
+        && data.direction in ['bullish', 'bearish', 'neutral']
+        && data.confidence is number && data.confidence >= 0 && data.confidence <= 1
+        && data.recommendation in ['long_bias', 'short_bias', 'wait', 'reduce_risk']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStrategyConfig(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'timeframe', 'enabled', 'maxRiskPct', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'timeframe', 'enabled', 'maxRiskPct', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 40
+        && data.timeframe is string && data.timeframe.size() >= 2 && data.timeframe.size() <= 10
+        && data.enabled is bool
+        && data.maxRiskPct is number && data.maxRiskPct > 0 && data.maxRiskPct <= 10
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBacktestRun(data) {
+      return data.keys().hasAll(['ownerId', 'strategyName', 'symbol', 'timeframe', 'netProfit', 'tradeCount', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'strategyName', 'symbol', 'timeframe', 'netProfit', 'winRate', 'maxDrawdown', 'sharpeRatio', 'tradeCount', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.strategyName is string && data.strategyName.size() >= 1 && data.strategyName.size() <= 80
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.timeframe is string && data.timeframe.size() >= 2 && data.timeframe.size() <= 10
+        && data.netProfit is number
+        && (!('winRate' in data) || data.winRate is number)
+        && (!('maxDrawdown' in data) || data.maxDrawdown is number)
+        && (!('sharpeRatio' in data) || data.sharpeRatio is number)
+        && data.tradeCount is int && data.tradeCount >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBacktestTrade(data) {
+      return data.keys().hasAll(['ownerId', 'runId', 'symbol', 'side', 'entryPrice', 'exitPrice', 'netPnl'])
+        && data.keys().hasOnly(['ownerId', 'runId', 'symbol', 'side', 'entryPrice', 'exitPrice', 'netPnl'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && isValidId(data.runId)
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.side in ['long', 'short']
+        && data.entryPrice is number && data.exitPrice is number && data.netPnl is number;
+    }
+
+    function isValidDemoOrder(data) {
+      return data.keys().hasAll(['ownerId', 'clientOrderId', 'symbol', 'side', 'orderType', 'size', 'status', 'tradingMode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'clientOrderId', 'symbol', 'side', 'orderType', 'size', 'status', 'tradingMode', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.clientOrderId is string && data.clientOrderId.size() >= 4 && data.clientOrderId.size() <= 64
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.side in ['buy', 'sell']
+        && data.orderType in ['market_order', 'limit_order']
+        && data.size is number && data.size > 0
+        && data.status in ['pending', 'open', 'partially_filled', 'filled', 'cancelled', 'rejected']
+        && data.tradingMode == 'DEMO'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDemoPosition(data) {
+      return data.keys().hasAll(['ownerId', 'symbol', 'size', 'entryPrice', 'unrealizedPnl', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'symbol', 'size', 'entryPrice', 'unrealizedPnl', 'leverage', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.size is number
+        && data.entryPrice is number && data.entryPrice >= 0
+        && data.unrealizedPnl is number
+        && (!('leverage' in data) || (data.leverage is number && data.leverage >= 1 && data.leverage <= 25))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortfolioSnapshot(data) {
+      return data.keys().hasAll(['ownerId', 'equity', 'availableBalance', 'usedMargin', 'timestamp'])
+        && data.keys().hasOnly(['ownerId', 'equity', 'availableBalance', 'usedMargin', 'unrealizedPnl', 'realizedPnl', 'timestamp'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.equity is number && data.availableBalance is number && data.usedMargin is number
+        && (!('unrealizedPnl' in data) || data.unrealizedPnl is number)
+        && (!('realizedPnl' in data) || data.realizedPnl is number)
+        && data.timestamp is int && data.timestamp > 0;
+    }
+
+    function isValidRiskEvent(data) {
+      return data.keys().hasAll(['ownerId', 'decision', 'symbol', 'reason', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'decision', 'symbol', 'reason', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.decision in ['APPROVED', 'REJECTED', 'KILL_SWITCH']
+        && data.symbol is string && data.symbol.size() >= 2 && data.symbol.size() <= 24
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSystemEvent(data) {
+      return data.keys().hasAll(['ownerId', 'level', 'component', 'message', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'level', 'component', 'message', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.level in ['INFO', 'WARN', 'ERROR', 'CRITICAL']
+        && data.component is string && data.component.size() >= 1 && data.component.size() <= 64
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExecutionLog(data) {
+      return data.keys().hasAll(['ownerId', 'clientOrderId', 'stage', 'detail', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'clientOrderId', 'stage', 'detail', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.clientOrderId is string && data.clientOrderId.size() >= 1 && data.clientOrderId.size() <= 64
+        && data.stage is string && data.stage.size() >= 1 && data.stage.size() <= 48
+        && data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    // Admins collection (read-only for owner/admin; managed out-of-band)
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Users (PII isolated strictly to owner or admin)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserProfile(incoming())
+        && incoming().role == 'operator'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
+        isAdmin() ||
+        (request.auth.uid == userId
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().role == existing().role
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+      );
+      allow delete: if false;
+    }
+
+    // Settings
+    match /settings/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidSystemSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(userId) && isValidSystemSettings(incoming()) && (
+        isAdmin() ||
+        (existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'defaultSymbol', 'defaultTimeframe', 'theme', 'maxDailyLossPct',
+            'maxDrawdownPct', 'maxPositionSizeUsd', 'maxLeverage', 'maxOpenPositions',
+            'perTradeRiskPct', 'killSwitchActive', 'updatedAt'
+          ]))
+      );
+      allow delete: if false;
+    }
+
+    // Exchange Connections
+    match /exchange_connections/{connectionId} {
+      allow get: if isSignedIn() && isValidId(connectionId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(connectionId) && isValidExchangeConnection(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(connectionId) && isValidExchangeConnection(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['restStatus', 'wsStatus', 'readOnly', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Market Candles
+    match /market_candles/{candleId} {
+      allow get: if isSignedIn() && isValidId(candleId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(candleId) && isValidMarketCandle(incoming());
+      allow update: if isSignedIn() && isValidId(candleId) && isValidMarketCandle(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['open', 'high', 'low', 'close', 'volume', 'source']);
+      allow delete: if false;
+    }
+
+    // Market Ticks
+    match /market_ticks/{tickId} {
+      allow get: if isSignedIn() && isValidId(tickId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(tickId) && isValidMarketTick(incoming());
+      allow update: if isSignedIn() && isValidId(tickId) && isValidMarketTick(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['lastPrice', 'markPrice', 'volume24h', 'timestamp']);
+      allow delete: if false;
+    }
+
+    // Order Books
+    match /order_books/{bookId} {
+      allow get: if isSignedIn() && isValidId(bookId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(bookId) && isValidOrderBookSnapshot(incoming());
+      allow update: if isSignedIn() && isValidId(bookId) && isValidOrderBookSnapshot(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['bestBid', 'bestBidSize', 'bestAsk', 'bestAskSize', 'timestamp']);
+      allow delete: if false;
+    }
+
+    // Trading Signals (append-only for operators)
+    match /trading_signals/{signalId} {
+      allow get: if isSignedIn() && isValidId(signalId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(signalId) && isValidTradingSignal(incoming());
+      allow update, delete: if false;
+    }
+
+    // AI Analyses (append-only)
+    match /ai_analyses/{analysisId} {
+      allow get: if isSignedIn() && isValidId(analysisId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(analysisId) && isValidAiAnalysis(incoming()) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Strategies
+    match /strategies/{strategyId} {
+      allow get: if isSignedIn() && isValidId(strategyId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(strategyId) && isValidStrategyConfig(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(strategyId) && isValidStrategyConfig(incoming()) && (
+        isAdmin() ||
+        (existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'maxRiskPct', 'timeframe', 'updatedAt']))
+      );
+      allow delete: if false;
+    }
+
+    // Backtest Runs
+    match /backtest_runs/{runId} {
+      allow get: if isSignedIn() && isValidId(runId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(runId) && isValidBacktestRun(incoming()) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Backtest Trades (Master Gate checks parent BacktestRun exists and belongs to user)
+    match /backtest_trades/{tradeId} {
+      allow get: if isSignedIn() && isValidId(tradeId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(tradeId) && isValidBacktestTrade(incoming())
+        && exists(/databases/$(database)/documents/backtest_runs/$(incoming().runId))
+        && get(/databases/$(database)/documents/backtest_runs/$(incoming().runId)).data.ownerId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Demo Orders (with Terminal State Locking)
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(orderId) && isValidDemoOrder(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(orderId) && isValidDemoOrder(incoming()) && (
+        isAdmin() ||
+        (existing().ownerId == request.auth.uid
+          && !(existing().status in ['filled', 'cancelled', 'rejected'])
+          && incoming().ownerId == existing().ownerId
+          && incoming().clientOrderId == existing().clientOrderId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+      );
+      allow delete: if false;
+    }
+
+    // Demo Positions
+    match /positions/{positionId} {
+      allow get: if isSignedIn() && isValidId(positionId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(positionId) && isValidDemoPosition(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(positionId) && isValidDemoPosition(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['size', 'entryPrice', 'unrealizedPnl', 'leverage', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Portfolio Snapshots (append-only)
+    match /portfolio_snapshots/{snapshotId} {
+      allow get: if isSignedIn() && isValidId(snapshotId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(snapshotId) && isValidPortfolioSnapshot(incoming());
+      allow update, delete: if false;
+    }
+
+    // Immutable Audit Collections
+    match /risk_events/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(eventId) && isValidRiskEvent(incoming()) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /system_events/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(eventId) && isValidSystemEvent(incoming()) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /execution_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(logId) && isValidExecutionLog(incoming()) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

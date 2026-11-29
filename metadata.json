@@ -1,0 +1,6 @@
+{
+  "name": "APEX_AI",
+  "description": "Institutional-grade demo cryptocurrency trading terminal with Delta Exchange India connectivity, quantitative indicators, Gemini AI market analysis, backtesting, and independent risk management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
