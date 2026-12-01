@@ -37,7 +37,7 @@ async function bootstrapServer() {
 
   app.use(createCorsMiddleware(allowedOrigins));
   app.use(express.json({ limit: '1mb' }));
-  app.use('/api', createRateLimiter(240, 60_000));
+  app.use('/api', createRateLimiter(600, 60_000, { maxWriteRequests: 140 }));
 
   const monitor = new SystemMonitor(defaultStore);
   const exchange = new DeltaExchangeClient();
@@ -145,18 +145,18 @@ async function bootstrapServer() {
   // Serve Vite in dev or built dist/ in production
   if (config.nodeEnv !== 'production') {
     const { createServer: createViteServer } = await import('vite');
-    const hmrConfig =
-      process.env.DISABLE_HMR === 'true'
-        ? false
-        : {
-            server: httpServer,
-            path: '/vite-hmr',
-          };
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
-        middlewareMode: true,
+        middlewareMode: { server: httpServer },
         allowedHosts: true,
-        hmr: hmrConfig,
+        ws: hmrDisabled
+          ? false
+          : {
+              server: httpServer,
+              path: '/vite-hmr',
+            },
+        ...(hmrDisabled ? { hmr: false } : {}),
       },
       appType: 'spa',
     });

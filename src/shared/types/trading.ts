@@ -145,6 +145,10 @@ export interface IndicatorSnapshot {
   supportLevel: number | null;
   resistanceLevel: number | null;
   volatilityPct: number | null;
+  ichimokuTenkan?: number | null;
+  ichimokuKijun?: number | null;
+  ichimokuSenkouA?: number | null;
+  ichimokuSenkouB?: number | null;
 }
 
 export type MarketRegime = 'trending_up' | 'trending_down' | 'ranging' | 'volatile_breakout' | 'low_liquidity';
@@ -1132,6 +1136,167 @@ export interface ValidatedExchangeInstrument {
   minOrderSize: number;
   eligibleForTrading: boolean;
   ineligibleReason?: string;
+}
+
+export interface RateLimitDiagnostics {
+  backendLimiter: {
+    windowMs: number;
+    maxReadRequests: number;
+    maxWriteRequests: number;
+    totalAllowed: number;
+    totalRejected429: number;
+    activeBuckets: number;
+    lastRejectedAt: string | null;
+  };
+  deltaRest: {
+    baseUrl: string;
+    totalRequests: number;
+    cacheHits: number;
+    deduplicatedInFlightHits: number;
+    retryAttempts: number;
+    rateLimit429Count: number;
+    circuitOpenUntil: string | null;
+    consecutiveUpstreamFailures: number;
+    activeRequests: number;
+    queuedRequests: number;
+  };
+  gemini: {
+    totalCalls: number;
+    cacheHits: number;
+    deduplicatedHits: number;
+    rateLimitHits: number;
+    cooldownUntil: string | null;
+  };
+}
+
+export interface QuantitativeAssetMetrics {
+  symbol: string;
+  timeframe: Timeframe;
+  candleCount: number;
+  lastClose: number;
+  returnZScore20: number;
+  priceZScore20: number;
+  realizedVol20Pct: number;
+  realizedVol60Pct: number | null;
+  volClusterRatio: number | null;
+  volRegime: 'low_vol_compression' | 'normal_vol' | 'high_vol_expansion';
+  meanReversionSignal: 'oversold_reversion_candidate' | 'overbought_reversion_candidate' | 'neutral';
+  momentumSignal: 'strong_positive' | 'strong_negative' | 'neutral';
+  ichimokuCloudBias: 'above_cloud' | 'inside_cloud' | 'below_cloud' | 'insufficient_history';
+}
+
+export interface QuantitativePairCorrelation {
+  symbolA: string;
+  symbolB: string;
+  alignedSamples: number;
+  pearsonCorrelation: number;
+  covariance: number;
+  hedgeBeta: number;
+  spreadZScore: number;
+  statArbSignal: 'long_a_short_b' | 'short_a_long_b' | 'neutral';
+}
+
+export interface QuantitativeOverview {
+  timeframe: Timeframe;
+  assets: QuantitativeAssetMetrics[];
+  correlationMatrix: QuantitativePairCorrelation[];
+  generatedAt: string;
+}
+
+export interface DeepLearningArchitectureSpec {
+  id: 'lstm_sequence' | 'gru_orderflow' | 'temporal_transformer';
+  name: string;
+  targetTask: string;
+  sequenceLengthBars: number;
+  featureCount: number;
+  status: 'inactive';
+  trainedWeightsAvailable: false;
+  reason: string;
+}
+
+export interface DeepLearningEngineStatus {
+  overallStatus: 'deterministic_telemetry_only' | 'neural_active';
+  neuralTrainingEnabled: false;
+  sequenceDriftScore: number | null;
+  volatilityAnomalyScore: number | null;
+  temporalConsistencyNote: string;
+  architectures: DeepLearningArchitectureSpec[];
+  evaluatedAt: string;
+}
+
+export interface FuturesContractIntelligence {
+  symbol: string;
+  productId: number;
+  contractType: string;
+  markPrice: number | null;
+  spotPrice: number | null;
+  basisPct: number | null;
+  fundingRate8hPct: number | null;
+  annualizedCarryPct: number | null;
+  longLiqPrice2x: number | null;
+  shortLiqPrice2x: number | null;
+  initialMarginPct: number;
+  maintenanceMarginPct: number;
+  opportunityScore: number;
+  note: string;
+}
+
+export interface OptionGreeks {
+  delta: number;
+  gamma: number;
+  thetaPerDay: number;
+  vegaPer1Pct: number;
+  rhoPer1Pct: number;
+}
+
+export interface OptionContractIntelligence {
+  symbol: string;
+  productId: number;
+  underlyingAsset: string;
+  optionType: 'call' | 'put';
+  strikePrice: number | null;
+  expiryIso: string | null;
+  timeToExpiryYears: number;
+  markPrice: number | null;
+  spotPrice: number;
+  impliedVolatilityPct: number | null;
+  theoreticalPrice: number;
+  greeks: OptionGreeks;
+  quoteSource: 'live_ticker' | 'theoretical_bsm_unquoted';
+}
+
+export interface OptionsStrategyPayoff {
+  strategyName:
+    | 'Long Call'
+    | 'Long Put'
+    | 'Covered Call'
+    | 'Protective Put'
+    | 'Bull Call Spread'
+    | 'Long Straddle'
+    | 'Long Strangle'
+    | 'Iron Condor';
+  underlyingSymbol: string;
+  spotPrice: number;
+  maxProfitUsd: number | 'unlimited';
+  maxLossUsd: number;
+  breakevenPrices: number[];
+  netDelta: number;
+  netThetaPerDay: number;
+  exchangeSupported: boolean;
+  simulationOnly: boolean;
+  note: string;
+}
+
+export interface DerivativesIntelligenceReport {
+  underlyingAsset: string;
+  spotPrice: number | null;
+  futures: FuturesContractIntelligence[];
+  optionsChainCount: number;
+  options: OptionContractIntelligence[];
+  strategies: OptionsStrategyPayoff[];
+  exchangeOptionsAvailable: boolean;
+  optionsNote: string;
+  generatedAt: string;
 }
 
 

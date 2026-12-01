@@ -98,18 +98,21 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
       setExchanges(exRes.exchanges);
       setInstruments(instRes.instruments);
       setInstrumentsError(null);
-      if (
-        instRes.instruments.length > 0 &&
-        !instRes.instruments.some((i) => i.symbol === symbol)
-      ) {
-        setSymbol(instRes.instruments[0].symbol);
-      }
+      setSymbol((prevSymbol) => {
+        if (
+          instRes.instruments.length > 0 &&
+          !instRes.instruments.some((i) => i.symbol === prevSymbol)
+        ) {
+          return instRes.instruments[0].symbol;
+        }
+        return prevSymbol;
+      });
     } catch (err) {
       setInstrumentsError(
         err instanceof Error ? err.message : 'Unable to load verified exchange instruments.'
       );
     }
-  }, [symbol]);
+  }, []);
 
   const loadAll = useCallback(async () => {
     try {
@@ -146,11 +149,12 @@ export function DashboardPage({ liveState }: { liveState: LiveTerminalState }) {
 
   useEffect(() => {
     void loadAll();
+    const intervalMs = liveState.connected ? 25_000 : 12_000;
     const timer = window.setInterval(() => {
       void loadAll();
-    }, 10_000);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [loadAll]);
+  }, [loadAll, liveState.connected]);
 
   useEffect(() => {
     return subscribeActiveAccountChange(() => {

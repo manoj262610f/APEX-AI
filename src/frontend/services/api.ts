@@ -2,6 +2,7 @@ import { auth } from './firebase.ts';
 
 const ACTIVE_ACCOUNT_KEY = 'apex_active_account_id';
 const listeners = new Set<(accountId: string | null) => void>();
+const inFlightGets = new Map<string, Promise<unknown>>();
 
 export function getActiveAccountId(): string | null {
   try {
@@ -13,16 +14,20 @@ export function getActiveAccountId(): string | null {
 }
 
 export function setActiveAccountId(accountId: string | null): void {
+  const normalized = accountId && accountId.trim() ? accountId.trim() : null;
+  const previous = getActiveAccountId();
+  if (previous === normalized) {
+    return;
+  }
   try {
-    if (accountId && accountId.trim()) {
-      window.sessionStorage.setItem(ACTIVE_ACCOUNT_KEY, accountId.trim());
+    if (normalized) {
+      window.sessionStorage.setItem(ACTIVE_ACCOUNT_KEY, normalized);
     } else {
       window.sessionStorage.removeItem(ACTIVE_ACCOUNT_KEY);
     }
   } catch {
     // Ignore storage unavailability
   }
-  const normalized = accountId && accountId.trim() ? accountId.trim() : null;
   for (const cb of listeners) {
     cb(normalized);
   }
@@ -65,10 +70,16 @@ async function parseApiResponse<T>(res: Response, path: string): Promise<T> {
     const errBody = contentType.includes('application/json')
       ? await res.json().catch(() => ({}))
       : {};
-    const err = new Error(
-      (errBody as { error?: string })?.error || `Request failed (${res.status})`
-    ) as Error & { payload?: unknown };
+    const retryAfter = res.headers.get('Retry-After');
+    const baseMsg =
+      (errBody as { error?: string })?.error || `Request failed (${res.status})`;
+    const msg =
+      res.status === 429 && retryAfter && !baseMsg.includes(retryAfter)
+        ? `${baseMsg} (retry in ${retryAfter}s)`
+        : baseMsg;
+    const err = new Error(msg) as Error & { payload?: unknown; status?: number };
     err.payload = errBody;
+    err.status = res.status;
     throw err;
   }
 
@@ -85,12 +96,29 @@ async function parseApiResponse<T>(res: Response, path: string): Promise<T> {
 }
 
 export async function apiGet<T>(path: string): Promise<T> {
-  const headers = await getAuthHeaders();
-  const res = await fetch(`/api${path}`, {
-    method: 'GET',
-    headers,
-  });
-  return parseApiResponse<T>(res, path);
+  const accountKey = getActiveAccountId() || 'default';
+  const uidKey = auth.currentUser?.uid || 'anon';
+  const dedupKey = `${uidKey}:${accountKey}:${path}`;
+  const existing = inFlightGets.get(dedupKey);
+  if (existing) {
+    return (await existing) as T;
+  }
+
+  const run = (async () => {
+    const headers = await getAuthHeaders();
+    const res = await fetch(`/api${path}`, {
+      method: 'GET',
+      headers,
+    });
+    return parseApiResponse<T>(res, path);
+  })();
+
+  inFlightGets.set(dedupKey, run);
+  try {
+    return await run;
+  } finally {
+    inFlightGets.delete(dedupKey);
+  }
 }
 
 export async function apiPost<T>(path: string, body?: unknown): Promise<T> {

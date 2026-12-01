@@ -1,5 +1,5 @@
 import { CheckCircle2, KeyRound, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ConnectedExchangeAccountSummary,
   ExchangeRegistryItem,
@@ -37,6 +37,11 @@ export function AccountConnectPanel({
   const [activeId, setActiveId] = useState<string | null>(() => getActiveAccountId());
   const [showConnectForm, setShowConnectForm] = useState<boolean>(false);
   const [rotatingId, setRotatingId] = useState<string | null>(null);
+  const onAccountChangedRef = useRef(onAccountChanged);
+
+  useEffect(() => {
+    onAccountChangedRef.current = onAccountChanged;
+  }, [onAccountChanged]);
 
   // Ephemeral credential fields — cleared immediately on submit, never persisted client-side
   const [label, setLabel] = useState('Delta Testnet Account');
@@ -61,19 +66,19 @@ export function AccountConnectPanel({
       const currentActive = getActiveAccountId();
       const matched = res.accounts.find((a) => a.accountId === currentActive);
       if (matched) {
-        onAccountChanged?.(matched);
+        onAccountChangedRef.current?.(matched);
       } else if (res.accounts.length > 0) {
         const preferred = res.accounts.find((a) => a.verified) ?? res.accounts[0];
         setActiveAccountId(preferred.accountId);
-        onAccountChanged?.(preferred);
+        onAccountChangedRef.current?.(preferred);
       } else {
         setActiveAccountId(null);
-        onAccountChanged?.(null);
+        onAccountChangedRef.current?.(null);
       }
     } catch {
       // Non-fatal
     }
-  }, [user, onAccountChanged]);
+  }, [user]);
 
   useEffect(() => {
     void loadAccounts();
@@ -347,7 +352,7 @@ export function AccountConnectPanel({
           </div>
           {activeAccount.outboundIp && (
             <div className="font-mono text-[11px] text-neutral-600 dark:text-neutral-300">
-              Server Outbound IP: <strong>{activeAccount.outboundIp}</strong> — whitelist this IP in your Delta India Testnet API settings, then click Re-Verify.
+              Server Outbound IP: <strong>{activeAccount.outboundIp}</strong> — whitelist this IP in Delta India Testnet if permitted. If Delta rejects it as a non-Indian IP (Cloud Run asia-southeast1 Singapore egress), run/deploy the backend from an Indian IP (e.g., Cloud Run asia-south1 Mumbai) and Re-Verify.
             </div>
           )}
         </div>

@@ -187,8 +187,8 @@ describe('APEX_AI V2 Quantitative Intelligence, Caching, Execution & Research', 
       receivedAt: now,
     });
     md.ingestTrades('BTCUSD', [
-      { id: 't1', symbol: 'BTCUSD', price: 65002, size: 9, side: 'buy', timestamp: now },
-      { id: 't2', symbol: 'BTCUSD', price: 64998, size: 1, side: 'sell', timestamp: now },
+      { id: 't1', symbol: 'BTCUSD', price: 65002, size: 9, side: 'buy', timestamp: now, receivedAt: now },
+      { id: 't2', symbol: 'BTCUSD', price: 64998, size: 1, side: 'sell', timestamp: now, receivedAt: now },
     ]);
 
     const initialMicro = md.getMicrostructureAnalysis('BTCUSD', 0.25);

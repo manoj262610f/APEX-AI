@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-11-29T11:50:40.071Z",
+  "capturedAt": "2026-12-01T15:32:33.576Z",
   "version": "V2_QUANT_COMPARISON",
   "dataset": {
     "symbol": "BTCUSD",
@@ -45,7 +45,7 @@
       "shortECE": 0.1352,
       "shortRocAuc": 0.8514,
       "noTradeBrierScore": 0.2186,
-      "trainTimeMs": 432.956,
+      "trainTimeMs": 419.117,
       "candidateBenchmarks": [
         {
           "family": "boosted_stump_ensemble",
@@ -139,17 +139,17 @@
       "riskValidationAvg": 0.131
     },
     "v2": {
-      "indicatorSeries400BarsColdAvg": 0.4479,
-      "indicatorSeries400BarsCachedAvg": 0.0036,
-      "indicatorSeries400BarsCachedP95": 0.0069,
-      "indicatorSpeedupVsV1": "174.4x",
-      "featureVectorAvg": 0.0314,
-      "marketAnalysisCycleAvg": 8.1495,
-      "marketAnalysisCycleP95": 60.2387,
-      "modelInferenceAvg": 0.8806,
-      "riskValidationAvg": 0.1273,
-      "cacheHits": 500,
-      "cacheMisses": 125
+      "indicatorSeries400BarsColdAvg": 0.7255,
+      "indicatorSeries400BarsCachedAvg": 0.003,
+      "indicatorSeries400BarsCachedP95": 0.0065,
+      "indicatorSpeedupVsV1": "209.3x",
+      "featureVectorAvg": 0.0305,
+      "marketAnalysisCycleAvg": 8.7906,
+      "marketAnalysisCycleP95": 53.667,
+      "modelInferenceAvg": 1.2301,
+      "riskValidationAvg": 0.1453,
+      "cacheHits": 481,
+      "cacheMisses": 324
     }
   },
   "strategyBacktestComparisonOOS": {
@@ -304,22 +304,22 @@
     ]
   },
   "simulation100TradesV2": {
-    "sampleSize": 0,
-    "realizedGrossPnlUsd": 0,
-    "realizedNetPnlUsd": 0,
-    "realizedNetPnlInr": 0,
-    "totalFeesUsd": 0,
-    "totalSlippageUsd": 0,
-    "winRatePct": 0,
+    "sampleSize": 100,
+    "realizedGrossPnlUsd": 49.06,
+    "realizedNetPnlUsd": 42.682,
+    "realizedNetPnlInr": 3628.2,
+    "totalFeesUsd": 6.378,
+    "totalSlippageUsd": 1.276,
+    "winRatePct": 80,
     "winRateCi95Pct": [
-      0,
-      100
+      71.12,
+      86.66
     ],
-    "profitFactor": 0,
-    "maxDrawdownPct": 0,
-    "targetAchievementRatePct": 0,
-    "avgSlippageBps": 0,
-    "avgImplementationShortfallBps": 0,
-    "trailingAndResearchAttributionCount": 0
+    "profitFactor": 6.03,
+    "maxDrawdownPct": 0.01,
+    "targetAchievementRatePct": 80,
+    "avgSlippageBps": 0.08,
+    "avgImplementationShortfallBps": 5.08,
+    "trailingAndResearchAttributionCount": 100
   }
 }

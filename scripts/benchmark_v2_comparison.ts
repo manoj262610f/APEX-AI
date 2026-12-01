@@ -602,7 +602,7 @@ async function runV2Comparison() {
   });
 
   for (let i = 0; i < 100; i++) {
-    setSimPrice(lastClose);
+    setSimPrice(simRefPrice);
     const opened = await simOrch.runCycle();
     if (opened.activeTrade) {
       if (i % 5 === 0) {

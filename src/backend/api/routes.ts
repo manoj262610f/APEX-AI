@@ -34,6 +34,7 @@ import type { HistoricalBackfillService } from '../market-data/backfill.ts';
 import type { MarketDataEngine } from '../market-data/engine.ts';
 import {
   attachOptionalOperator,
+  getRateLimiterMetrics,
   requireOperatorAuth,
   type AuthenticatedOperator,
   type RequestWithOperator,
@@ -42,6 +43,9 @@ import type { SystemMonitor } from '../monitoring/logger.ts';
 import { AutonomousOrchestrator } from '../orchestrator/autonomousOrchestrator.ts';
 import type { PortfolioManager } from '../portfolio/manager.ts';
 import { CalibratedPredictionEngine } from '../prediction/calibratedModel.ts';
+import { DeepLearningResearchEngine } from '../research/deepLearningEngine.ts';
+import { DerivativesIntelligenceEngine } from '../research/derivativesIntelligence.ts';
+import { QuantitativeResearchEngine } from '../research/quantitativeEngine.ts';
 import { StrategyResearchEngine } from '../research/strategyResearchEngine.ts';
 import { calculateRecommendedPositionSize, type RiskEngine } from '../risk/engine.ts';
 import type { StrategyEngine } from '../strategies/engine.ts';
@@ -91,6 +95,9 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
   const defaultAnalysisEngine = deps.analysisEngine ?? new MarketAnalysisEngine(deps.store, deps.marketData);
   const defaultPredictionEngine = deps.predictionEngine ?? new CalibratedPredictionEngine(deps.store);
   const defaultResearchEngine = deps.researchEngine ?? new StrategyResearchEngine(deps.store);
+  const quantitativeEngine = new QuantitativeResearchEngine(deps.marketData);
+  const deepLearningEngine = new DeepLearningResearchEngine(deps.marketData);
+  const derivativesEngine = new DerivativesIntelligenceEngine(deps.store, deps.marketData);
   const defaultOrchestrator =
     deps.orchestrator ??
     new AutonomousOrchestrator({
@@ -1114,11 +1121,23 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
     const qualityReports = DEFAULT_WATCHLIST_SYMBOLS.map((sym) =>
       deps.marketData.getDataQualityReport(sym, '15m')
     );
+    const rateLimits = {
+      backendLimiter: getRateLimiterMetrics(),
+      deltaRest:
+        typeof deps.exchange.rest?.getDiagnostics === 'function'
+          ? deps.exchange.rest.getDiagnostics()
+          : null,
+      gemini:
+        typeof deps.analyzer?.getDiagnostics === 'function'
+          ? deps.analyzer.getDiagnostics()
+          : null,
+    };
     res.json({
       status: deps.monitor.getStatus(),
       events: state.systemEvents.slice(0, 150),
       backfillStatus: Object.values(state.backfillStatus),
       qualityReports,
+      rateLimits,
     });
   });
 
@@ -1391,6 +1410,35 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
       model,
       candidateBenchmarks: model.candidateBenchmarks ?? [],
     });
+  });
+
+  // Quantitative Multi-Asset Correlation / Z-Score & Deep Learning Readiness Telemetry
+  router.get('/quant/overview', (req, res) => {
+    const tfParse = TimeframeSchema.safeParse(String(req.query.timeframe || '15m'));
+    const symParse = SymbolSchema.safeParse(String(req.query.symbol || 'BTCUSD').toUpperCase());
+    if (!tfParse.success || !symParse.success) {
+      return res.status(400).json({ error: 'Invalid symbol or timeframe parameter.' });
+    }
+    const available = deps.marketData.getAvailableSymbols();
+    const watchlist = Array.from(new Set([...DEFAULT_WATCHLIST_SYMBOLS, ...available])).slice(0, 8);
+    const quantitative = quantitativeEngine.computeOverview(tfParse.data, watchlist);
+    const deepLearning = deepLearningEngine.getStatus(symParse.data, tfParse.data);
+    return res.json({
+      quantitative,
+      deepLearning,
+    });
+  });
+
+  // Futures Carry/Liquidation & Options BSM Greeks / Strategy Payoff Intelligence
+  router.get('/derivatives/intelligence', (req, res) => {
+    const rawUnderlying = typeof req.query.underlying === 'string' && req.query.underlying.trim()
+      ? req.query.underlying.trim().toUpperCase()
+      : 'BTC';
+    const cleanUnderlying = rawUnderlying.replace(/[^A-Z0-9]/g, '').slice(0, 12) || 'BTC';
+    const report = derivativesEngine.generateReport({
+      underlyingAsset: cleanUnderlying,
+    });
+    return res.json({ report });
   });
 
   return router;

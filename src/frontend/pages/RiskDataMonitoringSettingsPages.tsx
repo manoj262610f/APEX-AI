@@ -10,6 +10,7 @@ import type {
   DataQualityReport,
   DeltaConnectionStatus,
   ExchangeRegistryItem,
+  RateLimitDiagnostics,
   RiskConfig,
   RiskEventRecord,
   SystemEventRecord,
@@ -486,17 +487,23 @@ export function MarketDataPage() {
 export function SystemMonitoringPage() {
   const [status, setStatus] = useState<SystemMonitoringStatus | null>(null);
   const [events, setEvents] = useState<SystemEventRecord[]>([]);
+  const [rateLimits, setRateLimits] = useState<RateLimitDiagnostics | null>(null);
 
   useEffect(() => {
     const load = () =>
-      void apiGet<{ status: SystemMonitoringStatus; events: SystemEventRecord[] }>('/monitoring')
+      void apiGet<{
+        status: SystemMonitoringStatus;
+        events: SystemEventRecord[];
+        rateLimits?: RateLimitDiagnostics;
+      }>('/monitoring')
         .then((res) => {
           setStatus(res.status);
           setEvents(res.events);
+          if (res.rateLimits) setRateLimits(res.rateLimits);
         })
         .catch(() => undefined);
     load();
-    const timer = window.setInterval(load, 10_000);
+    const timer = window.setInterval(load, 20_000);
     return () => clearInterval(timer);
   }, []);
 
@@ -558,6 +565,60 @@ export function SystemMonitoringPage() {
                   : 'On manual check'}
               </div>
             </div>
+          </div>
+        </Panel>
+      )}
+
+      {rateLimits && (
+        <Panel
+          title="API & Upstream Rate-Limit Hardening"
+          subtitle="Request deduplication, jittered retry backoff, TTL caching & upstream circuit-breaker health"
+        >
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono tabular-nums">
+            <div className="border border-neutral-200 dark:border-neutral-800 rounded p-3 space-y-1">
+              <div className="font-sans font-semibold text-neutral-800 dark:text-neutral-200">
+                Express /api Limiter
+              </div>
+              <div>
+                Read/Write Caps: {rateLimits.backendLimiter.maxReadRequests}R /{' '}
+                {rateLimits.backendLimiter.maxWriteRequests}W per min
+              </div>
+              <div>
+                Allowed: {rateLimits.backendLimiter.totalAllowed} · 429 Blocks:{' '}
+                {rateLimits.backendLimiter.totalRejected429}
+              </div>
+            </div>
+            {rateLimits.deltaRest && (
+              <div className="border border-neutral-200 dark:border-neutral-800 rounded p-3 space-y-1">
+                <div className="font-sans font-semibold text-neutral-800 dark:text-neutral-200">
+                  Delta Testnet REST Client
+                </div>
+                <div>
+                  Requests: {rateLimits.deltaRest.totalRequests} · Cache Hits:{' '}
+                  {rateLimits.deltaRest.cacheHits} · Dedup:{' '}
+                  {rateLimits.deltaRest.deduplicatedInFlightHits}
+                </div>
+                <div>
+                  429s: {rateLimits.deltaRest.rateLimit429Count} · Circuit:{' '}
+                  {rateLimits.deltaRest.circuitOpenUntil ? 'OPEN' : 'CLOSED'}
+                </div>
+              </div>
+            )}
+            {rateLimits.gemini && (
+              <div className="border border-neutral-200 dark:border-neutral-800 rounded p-3 space-y-1">
+                <div className="font-sans font-semibold text-neutral-800 dark:text-neutral-200">
+                  Gemini Analyzer Client
+                </div>
+                <div>
+                  Calls: {rateLimits.gemini.totalCalls} · Cache Hits: {rateLimits.gemini.cacheHits}{' '}
+                  · Dedup: {rateLimits.gemini.deduplicatedHits}
+                </div>
+                <div>
+                  429s: {rateLimits.gemini.rateLimitHits} · Cooldown:{' '}
+                  {rateLimits.gemini.cooldownUntil ? 'ACTIVE' : 'NONE'}
+                </div>
+              </div>
+            )}
           </div>
         </Panel>
       )}
@@ -764,12 +825,12 @@ export function SettingsPage() {
             <p className="text-neutral-700 dark:text-neutral-300">{deltaStatus.message}</p>
 
             {!deltaStatus.privateAccountApiConnected && deltaStatus.outboundIp && (
-              <div className="border border-amber-500/35 bg-amber-500/5 rounded p-3 space-y-1">
+              <div className="border border-amber-500/35 bg-amber-500/5 rounded p-3 space-y-1.5">
                 <div className="font-mono font-semibold text-amber-600 dark:text-amber-400">
                   Server-Observed Outbound IP: {deltaStatus.outboundIp}
                 </div>
                 <p className="text-neutral-600 dark:text-neutral-300">
-                  Your Delta Exchange India Testnet API key must whitelist this permitted outbound IP ({deltaStatus.outboundIp}) in Delta API key settings. APEX_AI does not modify API key permissions or bypass IP restrictions.
+                  Your Delta Exchange India Testnet API key must whitelist this outbound IP ({deltaStatus.outboundIp}). Note: Preview servers hosted in Google Cloud Singapore (asia-southeast1) emit a Singapore egress IP, which Delta Exchange India may reject as a non-Indian IP address. To connect a private Delta India account, deploy/run the backend in an Indian region (e.g., asia-south1 Mumbai or an Indian host) and whitelist that Indian IP, or use public market data + local DEMO simulation here.
                 </p>
               </div>
             )}

@@ -110,27 +110,94 @@ export function attachOptionalOperator(
   };
 }
 
-// Simple sliding-window in-memory rate limiter per IP
-export function createRateLimiter(maxRequests: number, windowMs: number) {
+export interface RateLimiterMetrics {
+  windowMs: number;
+  maxReadRequests: number;
+  maxWriteRequests: number;
+  totalAllowed: number;
+  totalRejected429: number;
+  activeBuckets: number;
+  lastRejectedAt: string | null;
+}
+
+const limiterMetrics: RateLimiterMetrics = {
+  windowMs: 60_000,
+  maxReadRequests: 600,
+  maxWriteRequests: 140,
+  totalAllowed: 0,
+  totalRejected429: 0,
+  activeBuckets: 0,
+  lastRejectedAt: null,
+};
+
+export function getRateLimiterMetrics(): RateLimiterMetrics {
+  return { ...limiterMetrics };
+}
+
+// Sliding-window in-memory rate limiter per IP with read/write separation & standard Retry-After headers
+export function createRateLimiter(
+  maxRequests = 600,
+  windowMs = 60_000,
+  options: { maxWriteRequests?: number } = {}
+) {
+  const maxWrite = options.maxWriteRequests ?? Math.max(60, Math.floor(maxRequests / 4));
+  limiterMetrics.windowMs = windowMs;
+  limiterMetrics.maxReadRequests = maxRequests;
+  limiterMetrics.maxWriteRequests = maxWrite;
+
   const buckets = new Map<string, { count: number; resetAt: number }>();
 
   return (req: Request, res: Response, next: NextFunction) => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const now = Date.now();
-    const entry = buckets.get(ip);
-
-    if (!entry || entry.resetAt <= now) {
-      buckets.set(ip, { count: 1, resetAt: now + windowMs });
+    // Health probes should remain readable even during bursts
+    if (req.method === 'GET' && req.path === '/health') {
       return next();
     }
 
-    if (entry.count >= maxRequests) {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const isRead = req.method === 'GET' || req.method === 'HEAD';
+    const key = `${ip}:${isRead ? 'R' : 'W'}`;
+    const limit = isRead ? maxRequests : maxWrite;
+    const now = Date.now();
+
+    if (buckets.size > 500) {
+      for (const [k, b] of buckets.entries()) {
+        if (b.resetAt <= now) buckets.delete(k);
+      }
+    }
+
+    let entry = buckets.get(key);
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 1, resetAt: now + windowMs };
+      buckets.set(key, entry);
+      limiterMetrics.totalAllowed += 1;
+      limiterMetrics.activeBuckets = buckets.size;
+      res.setHeader('X-RateLimit-Limit', String(limit));
+      res.setHeader('X-RateLimit-Remaining', String(Math.max(0, limit - 1)));
+      res.setHeader('X-RateLimit-Reset', String(Math.ceil(entry.resetAt / 1000)));
+      return next();
+    }
+
+    if (entry.count >= limit) {
+      const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      limiterMetrics.totalRejected429 += 1;
+      limiterMetrics.activeBuckets = buckets.size;
+      limiterMetrics.lastRejectedAt = new Date(now).toISOString();
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.setHeader('X-RateLimit-Limit', String(limit));
+      res.setHeader('X-RateLimit-Remaining', '0');
+      res.setHeader('X-RateLimit-Reset', String(Math.ceil(entry.resetAt / 1000)));
       return res.status(429).json({
-        error: 'Too many requests. Please slow down and try again shortly.',
+        error: `Too many requests. Please slow down and try again in ${retryAfterSec}s.`,
+        retryAfterSeconds: retryAfterSec,
       });
     }
 
     entry.count += 1;
+    limiterMetrics.totalAllowed += 1;
+    limiterMetrics.activeBuckets = buckets.size;
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, limit - entry.count)));
+    res.setHeader('X-RateLimit-Reset', String(Math.ceil(entry.resetAt / 1000)));
     return next();
   };
 }

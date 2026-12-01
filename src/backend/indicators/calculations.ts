@@ -422,6 +422,53 @@ export function calculateVolatilityPctSeries(closes: number[], period = 20): Arr
   return out;
 }
 
+/**
+ * Ichimoku Cloud (9, 26, 52):
+ * Tenkan-sen = (Highest High(9) + Lowest Low(9)) / 2
+ * Kijun-sen = (Highest High(26) + Lowest Low(26)) / 2
+ * Senkou Span A (projected/current) = (Tenkan + Kijun) / 2
+ * Senkou Span B = (Highest High(52) + Lowest Low(52)) / 2
+ */
+export function calculateIchimokuSeries(
+  candles: NormalizedCandle[],
+  tenkanPeriod = 9,
+  kijunPeriod = 26,
+  senkouBPeriod = 52
+): {
+  tenkan: Array<number | null>;
+  kijun: Array<number | null>;
+  senkouA: Array<number | null>;
+  senkouB: Array<number | null>;
+} {
+  const n = candles.length;
+  const tenkan: Array<number | null> = new Array(n).fill(null);
+  const kijun: Array<number | null> = new Array(n).fill(null);
+  const senkouA: Array<number | null> = new Array(n).fill(null);
+  const senkouB: Array<number | null> = new Array(n).fill(null);
+
+  const midpoint = (endIdx: number, period: number): number | null => {
+    if (endIdx + 1 < period) return null;
+    let hi = -Infinity;
+    let lo = Infinity;
+    for (let j = endIdx - period + 1; j <= endIdx; j++) {
+      if (candles[j].high > hi) hi = candles[j].high;
+      if (candles[j].low < lo) lo = candles[j].low;
+    }
+    return Number.isFinite(hi) && Number.isFinite(lo) ? (hi + lo) / 2 : null;
+  };
+
+  for (let i = 0; i < n; i++) {
+    tenkan[i] = midpoint(i, tenkanPeriod);
+    kijun[i] = midpoint(i, kijunPeriod);
+    if (tenkan[i] !== null && kijun[i] !== null) {
+      senkouA[i] = (tenkan[i]! + kijun[i]!) / 2;
+    }
+    senkouB[i] = midpoint(i, senkouBPeriod);
+  }
+
+  return { tenkan, kijun, senkouA, senkouB };
+}
+
 export function computeIndicatorSeries(candles: NormalizedCandle[]): IndicatorSnapshot[] {
   if (candles.length === 0) return [];
   const sorted = [...candles].sort((a, b) => a.timestamp - b.timestamp);
@@ -444,6 +491,7 @@ export function computeIndicatorSeries(candles: NormalizedCandle[]): IndicatorSn
   const volSma20 = calculateSMASeries(volumes, 20);
   const avgVol50 = calculateSMASeries(volumes, Math.min(50, Math.max(1, sorted.length)));
   const volPct = calculateVolatilityPctSeries(closes, 20);
+  const ichimoku = calculateIchimokuSeries(sorted, 9, 26, 52);
 
   return sorted.map((c, idx) => {
     const sr = calculateSupportResistanceAt(sorted, idx, 30);
@@ -476,6 +524,10 @@ export function computeIndicatorSeries(candles: NormalizedCandle[]): IndicatorSn
       supportLevel: sr.support,
       resistanceLevel: sr.resistance,
       volatilityPct: volPct[idx],
+      ichimokuTenkan: ichimoku.tenkan[idx],
+      ichimokuKijun: ichimoku.kijun[idx],
+      ichimokuSenkouA: ichimoku.senkouA[idx],
+      ichimokuSenkouB: ichimoku.senkouB[idx],
     };
   });
 }
