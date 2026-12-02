@@ -1159,14 +1159,82 @@ export interface RateLimitDiagnostics {
     consecutiveUpstreamFailures: number;
     activeRequests: number;
     queuedRequests: number;
-  };
+    minRequestIntervalMs?: number;
+    scopes?: {
+      public_backfill: { circuitOpenUntil: string | null; consecutiveUpstreamFailures: number };
+      public_core: { circuitOpenUntil: string | null; consecutiveUpstreamFailures: number };
+      private_account: { circuitOpenUntil: string | null; consecutiveUpstreamFailures: number };
+    };
+  } | null;
   gemini: {
     totalCalls: number;
     cacheHits: number;
     deduplicatedHits: number;
     rateLimitHits: number;
     cooldownUntil: string | null;
+  } | null;
+}
+
+export interface DeploymentChecklistItem {
+  id: string;
+  label: string;
+  category: 'infrastructure' | 'security' | 'firebase' | 'exchange';
+  state: 'passed' | 'action_required' | 'failed';
+  detail: string;
+}
+
+export interface DeploymentStatusReport {
+  checkedAt: string;
+  deploymentStatus: 'READY_INDIA_VERIFIED' | 'PENDING_INDIA_INFRA' | 'LOCAL_DEVELOPMENT' | 'DEGRADED';
+  summaryMessage: string;
+  currentEnvironment: string;
+  hostingPlatform: 'google_cloud_run' | 'local_node';
+  cloudRunService: string | null;
+  cloudRunRevision: string | null;
+  currentRegion: string | null;
+  expectedRegion: string;
+  expectedProjectId: string;
+  regionMatchesExpected: boolean;
+  actualOutboundIp: string | null;
+  outboundIpSource: string | null;
+  expectedOutboundIp: string | null;
+  ipMatchesExpected: boolean;
+  demoMode: {
+    tradingMode: 'DEMO';
+    readOnlyMode: boolean;
+    orderExecutionEnabled: boolean;
+    liveMoneyDisabled: true;
+    restBaseUrl: string;
+    wsUrl: string;
+    environmentValid: boolean;
   };
+  secrets: {
+    deltaApiKeyConfigured: boolean;
+    deltaApiSecretConfigured: boolean;
+    geminiApiKeyConfigured: boolean;
+    credentialVaultKeyConfigured: boolean;
+  };
+  firebase: {
+    projectId: string | null;
+    firestoreDatabaseId: string | null;
+    authDomain: string | null;
+    configPresent: boolean;
+    adminVerifierReady: boolean;
+  };
+  exchange: {
+    publicMarketDataStatus: PublicMarketDataConnectionStatus;
+    privateAccountApiStatus: PrivateAccountApiConnectionStatus;
+    privateAccountError: string | null;
+    privateAccountErrorCode: string | null;
+    restApiStatus: SystemMonitoringStatus['restApiStatus'];
+    wsStatus: SystemMonitoringStatus['wsStatus'];
+    reconnectionCount: number;
+    nextRetryAt: string | null;
+    accountVerified: boolean;
+    accountUserId: string | null;
+    restDiagnostics: RateLimitDiagnostics['deltaRest'];
+  };
+  checklist: DeploymentChecklistItem[];
 }
 
 export interface QuantitativeAssetMetrics {

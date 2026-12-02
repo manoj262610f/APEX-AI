@@ -12,6 +12,7 @@ import {
   Menu,
   Moon,
   Radio,
+  Server,
   Settings,
   ShieldAlert,
   Sliders,
@@ -38,6 +39,7 @@ const NAV_ITEMS = [
   { to: '/risk', label: 'Risk Management', icon: ShieldAlert },
   { to: '/market-data', label: 'Market Data', icon: Database },
   { to: '/monitoring', label: 'System Monitoring', icon: Activity },
+  { to: '/deployment', label: 'Deployment', icon: Server },
   { to: '/settings', label: 'Settings', icon: Settings },
 ] as const;
 

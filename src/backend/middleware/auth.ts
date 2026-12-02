@@ -16,26 +16,67 @@ export interface RequestWithOperator extends Request {
 
 let cachedProjectId: string | null = null;
 
-function getFirebaseProjectId(): string | null {
-  if (cachedProjectId) return cachedProjectId;
+export interface FirebaseRuntimeMetadata {
+  projectId: string | null;
+  firestoreDatabaseId: string | null;
+  authDomain: string | null;
+  configPresent: boolean;
+  adminVerifierReady: boolean;
+}
+
+export function getFirebaseRuntimeMetadata(): FirebaseRuntimeMetadata {
   try {
     const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
     if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { projectId?: string };
-      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
-        cachedProjectId = parsed.projectId;
-        return cachedProjectId;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+        authDomain?: string;
+      };
+      const projectId =
+        parsed.projectId && parsed.projectId !== 'remixed-project-id' ? parsed.projectId : null;
+      if (projectId) {
+        cachedProjectId = projectId;
       }
+      const adminReady = Boolean(projectId && getFirebaseAdminAuth());
+      return {
+        projectId,
+        firestoreDatabaseId: parsed.firestoreDatabaseId || null,
+        authDomain: parsed.authDomain || null,
+        configPresent: Boolean(projectId),
+        adminVerifierReady: adminReady,
+      };
     }
   } catch {
-    // Ignore read errors
+    // Ignore read/parse errors safely
   }
-  return null;
+  return {
+    projectId: cachedProjectId,
+    firestoreDatabaseId: null,
+    authDomain: null,
+    configPresent: false,
+    adminVerifierReady: false,
+  };
+}
+
+function getFirebaseProjectId(): string | null {
+  if (cachedProjectId) return cachedProjectId;
+  return getFirebaseRuntimeMetadata().projectId;
 }
 
 function getFirebaseAdminAuth() {
-  const projectId = getFirebaseProjectId();
+  const projectId = cachedProjectId || (() => {
+    try {
+      const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+      if (!fs.existsSync(cfgPath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { projectId?: string };
+      return parsed.projectId && parsed.projectId !== 'remixed-project-id' ? parsed.projectId : null;
+    } catch {
+      return null;
+    }
+  })();
   if (!projectId) return null;
+  cachedProjectId = projectId;
   const app = getApps().length ? getApp() : initializeApp({ projectId });
   return getAuth(app);
 }

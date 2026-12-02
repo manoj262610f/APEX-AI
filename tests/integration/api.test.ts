@@ -1,8 +1,12 @@
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
+import os from 'os';
+import path from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GeminiMarketAnalyzer } from '../../src/backend/ai/geminiAnalyzer.ts';
 import { createApiRouter } from '../../src/backend/api/routes.ts';
+import { resolveServerSecret } from '../../src/backend/config/env.ts';
 import { DurableTradingStore } from '../../src/backend/database/store.ts';
 import type { DeltaExchangeClient } from '../../src/backend/exchange/exchangeClient.ts';
 import { FxRateService } from '../../src/backend/exchange/fxRateService.ts';
@@ -530,5 +534,55 @@ describe('End-to-End API Integration (Mocked Exchange)', () => {
       headers: { Authorization: 'Bearer valid-test-token' },
     }).then((r) => r.json());
     expect(delRes.disconnected).toBe(true);
+  });
+
+  it('serves honest /api/deployment/status telemetry, Secret Manager file resolution, and 12-point verification checklist', async () => {
+    const tmpSecret = path.join(os.tmpdir(), `apex_secret_test_${Date.now()}.txt`);
+    fs.writeFileSync(tmpSecret, '  secret_vault_value_abc123 \n', 'utf-8');
+    process.env.TEST_MOUNTED_SECRET_FILE = tmpSecret;
+    process.env.GCP_METADATA_REGION_OVERRIDE = 'asia-southeast1';
+    process.env.TEST_EGRESS_IP_OVERRIDE = '34.34.254.86';
+    process.env.DELTA_API_KEY = 'sensitive_delta_key_xyz';
+    process.env.DELTA_API_SECRET = 'sensitive_delta_secret_xyz';
+
+    try {
+      expect(resolveServerSecret('TEST_MOUNTED_SECRET')).toBe('secret_vault_value_abc123');
+
+      const depRes = await fetch(`${baseUrl}/deployment/status`);
+      expect(depRes.status).toBe(200);
+      const rawText = await depRes.text();
+      // Never expose raw secrets in deployment report
+      expect(rawText).not.toContain('sensitive_delta_key_xyz');
+      expect(rawText).not.toContain('sensitive_delta_secret_xyz');
+
+      const dep = JSON.parse(rawText);
+      expect(dep.currentRegion).toBe('asia-southeast1');
+      expect(dep.expectedRegion).toBe('asia-south1');
+      expect(dep.regionMatchesExpected).toBe(false);
+      expect(dep.actualOutboundIp).toBe('34.34.254.86');
+      expect(dep.ipMatchesExpected).toBe(false);
+      expect(dep.deploymentStatus).toBe('PENDING_INDIA_INFRA');
+      expect(dep.demoMode.tradingMode).toBe('DEMO');
+      expect(dep.demoMode.liveMoneyDisabled).toBe(true);
+      expect(dep.firebase.projectId).toBe('hypnic-factor-nlcf1');
+      expect(dep.firebase.firestoreDatabaseId).toBe('ai-studio-a60b0458-a3e6-4a72-a226-d577a027b45b');
+      expect(dep.checklist).toHaveLength(12);
+
+      const mumbaiGate = dep.checklist.find(
+        (c: { id: string }) => c.id === 'mumbai_cloud_run_region'
+      );
+      expect(mumbaiGate.state).toBe('action_required');
+      const liveDisabledGate = dep.checklist.find(
+        (c: { id: string }) => c.id === 'real_money_execution_disabled'
+      );
+      expect(liveDisabledGate.state).toBe('passed');
+    } finally {
+      delete process.env.TEST_MOUNTED_SECRET_FILE;
+      delete process.env.GCP_METADATA_REGION_OVERRIDE;
+      delete process.env.TEST_EGRESS_IP_OVERRIDE;
+      delete process.env.DELTA_API_KEY;
+      delete process.env.DELTA_API_SECRET;
+      fs.unlinkSync(tmpSecret);
+    }
   });
 });

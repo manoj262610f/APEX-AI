@@ -1,0 +1,12 @@
+# Ignore local dependencies, build artifacts, runtime data, secrets, and tests
+node_modules
+dist
+data
+.git
+.env
+.env.*
+!.env.example
+*.log
+npm-debug.log*
+reports
+tests

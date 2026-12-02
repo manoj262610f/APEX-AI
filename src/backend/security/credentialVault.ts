@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { resolveServerSecret } from '../config/env.ts';
 import type {
   ConnectedExchangeAccountSummary,
   DeltaAccountIdentity,
@@ -109,7 +110,7 @@ export class EncryptedCredentialVault {
   }
 
   private resolveMasterKey(explicitSecret?: string): Buffer {
-    const envSecret = (explicitSecret ?? process.env.CREDENTIALS_ENCRYPTION_KEY ?? '').trim();
+    const envSecret = (explicitSecret ?? resolveServerSecret('CREDENTIALS_ENCRYPTION_KEY')).trim();
     if (envSecret.length > 0) {
       if (/^[0-9a-fA-F]{64}$/.test(envSecret)) {
         return Buffer.from(envSecret, 'hex');

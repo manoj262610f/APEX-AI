@@ -91,6 +91,10 @@ async function bootstrapServer() {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
       });
+      return;
+    }
+    if (config.nodeEnv === 'production') {
+      socket.destroy();
     }
   });
 
@@ -141,6 +145,11 @@ async function bootstrapServer() {
       workspaceManager,
     })
   );
+
+  // Ensure unknown /api/* paths always return structured JSON 404 rather than HTML SPA fallback
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found' });
+  });
 
   // Serve Vite in dev or built dist/ in production
   if (config.nodeEnv !== 'production') {

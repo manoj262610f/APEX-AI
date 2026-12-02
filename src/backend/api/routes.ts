@@ -20,6 +20,7 @@ import {
 import type { GeminiMarketAnalyzer } from '../ai/geminiAnalyzer.ts';
 import { MarketAnalysisEngine } from '../analysis/marketAnalysisEngine.ts';
 import { runBacktestSimulation } from '../backtesting/engine.ts';
+import { buildDeploymentStatusReport } from '../config/deploymentProbe.ts';
 import type { DurableTradingStore } from '../database/store.ts';
 import { ExchangeApiError } from '../exchange/errorHandler.ts';
 import type { DeltaExchangeClient } from '../exchange/exchangeClient.ts';
@@ -1139,6 +1140,27 @@ export function createApiRouter(deps: ApiRouterDeps): express.Router {
       qualityReports,
       rateLimits,
     });
+  });
+
+  router.get('/deployment/status', async (req: RequestWithOperator, res) => {
+    try {
+      const ctx = resolveScopedContext(req);
+      const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+      const restDiagnostics =
+        typeof ctx.exchange.rest?.getDiagnostics === 'function'
+          ? ctx.exchange.rest.getDiagnostics()
+          : null;
+      const report = await buildDeploymentStatusReport({
+        exchange: ctx.exchange,
+        monitorStatus: deps.monitor.getStatus(),
+        restDiagnostics,
+        forceRefresh,
+      });
+      return res.json(report);
+    } catch (err) {
+      if (handleWorkspaceError(res, err)) return;
+      return res.status(500).json({ error: 'Failed to inspect deployment readiness status.' });
+    }
   });
 
   // FX Rate (USD -> INR verified source)

@@ -14,6 +14,7 @@ export interface BackfillResult {
   duplicatesRejected: number;
   remainingMissingCount: number;
   incomplete: boolean;
+  rateLimited?: boolean;
   error?: string;
 }
 
@@ -54,16 +55,18 @@ export class HistoricalBackfillService {
     let totalInserted = 0;
     let totalRevised = 0;
     let totalDuplicates = 0;
-    let batchErrors: string[] = [];
+    const batchErrors: string[] = [];
+    let rateLimited = false;
 
     this.monitor.setPendingRecoveryJobs(this.monitor.getStatus().pendingRecoveryJobs + 1);
 
     try {
       while (cursorStart < endSec) {
         const cursorEnd = Math.min(endSec, cursorStart + batchBars * stepSec);
-        let batchSuccess = false;
+        let abortSeries = false;
 
-        for (let attempt = 0; attempt < 3; attempt++) {
+        // Retry at most once locally for generic direct client timeouts; never stack retries on RATE_LIMIT / UNAVAILABLE already handled by DeltaRestClient
+        for (let attempt = 0; attempt < 2; attempt++) {
           try {
             const candles = await this.marketDataClient.fetchHistoricalCandles({
               symbol: upper,
@@ -76,26 +79,39 @@ export class HistoricalBackfillService {
             totalInserted += res.inserted;
             totalRevised += res.revised;
             totalDuplicates += res.duplicatesRejected;
-            batchSuccess = true;
             break;
           } catch (err) {
             const classified = classifyUnknownError(err);
-            if (!classified.retryable || attempt === 2) {
+            const isBreakerOrLimit =
+              classified.category === 'RATE_LIMIT' ||
+              /circuit breaker/i.test(classified.message);
+
+            if (isBreakerOrLimit) {
+              rateLimited = true;
               batchErrors.push(classified.message);
+              abortSeries = true;
               break;
             }
-            await new Promise((r) => setTimeout(r, 350 * Math.pow(2, attempt)));
+
+            if (!classified.retryable || attempt === 1 || classified.category === 'UNAVAILABLE') {
+              batchErrors.push(classified.message);
+              if (classified.statusCode === 400 || classified.statusCode === 404) {
+                abortSeries = true;
+              }
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 350));
           }
         }
 
-        if (!batchSuccess) {
-          // Continue remaining batches if partial recovery is possible
+        if (abortSeries) {
+          break;
         }
 
         cursorStart = cursorEnd + stepSec;
         // Polite rate-limit pause between batches
         if (cursorStart < endSec) {
-          await new Promise((r) => setTimeout(r, 120));
+          await new Promise((r) => setTimeout(r, 220));
         }
       }
 
@@ -142,6 +158,7 @@ export class HistoricalBackfillService {
         duplicatesRejected: totalDuplicates,
         remainingMissingCount: remainingMissing.length,
         incomplete,
+        rateLimited,
         error: errorMsg,
       };
     } finally {

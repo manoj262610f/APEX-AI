@@ -6,6 +6,7 @@ import { TerminalLayout } from './frontend/layouts/TerminalLayout.tsx';
 import { AiIntelligencePage } from './frontend/pages/AiIntelligencePage.tsx';
 import { BacktestingPage } from './frontend/pages/BacktestingPage.tsx';
 import { DashboardPage } from './frontend/pages/DashboardPage.tsx';
+import { DeploymentStatusPage } from './frontend/pages/DeploymentStatusPage.tsx';
 import { LiveMarketsPage } from './frontend/pages/LiveMarketsPage.tsx';
 import { PerformancePage } from './frontend/pages/PerformancePage.tsx';
 import {
@@ -43,6 +44,7 @@ function TerminalAppShell() {
         <Route path="/risk" element={<RiskManagementPage />} />
         <Route path="/market-data" element={<MarketDataPage />} />
         <Route path="/monitoring" element={<SystemMonitoringPage />} />
+        <Route path="/deployment" element={<DeploymentStatusPage liveState={liveState} />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

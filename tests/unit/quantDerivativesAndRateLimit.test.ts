@@ -2,14 +2,20 @@ import express from 'express';
 import http from 'http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DurableTradingStore } from '../../src/backend/database/store.ts';
+import { ExchangeApiError } from '../../src/backend/exchange/errorHandler.ts';
+import type { DeltaExchangeClient } from '../../src/backend/exchange/exchangeClient.ts';
+import { DeltaMarketDataClient } from '../../src/backend/exchange/marketDataClient.ts';
 import { DeltaRestClient } from '../../src/backend/exchange/restClient.ts';
+import type { DemoExecutionEngine } from '../../src/backend/execution/engine.ts';
 import {
   calculateIchimokuSeries,
   computeIndicatorSeries,
 } from '../../src/backend/indicators/calculations.ts';
+import { HistoricalBackfillService } from '../../src/backend/market-data/backfill.ts';
 import { MarketDataEngine } from '../../src/backend/market-data/engine.ts';
 import { createRateLimiter } from '../../src/backend/middleware/auth.ts';
 import { SystemMonitor } from '../../src/backend/monitoring/logger.ts';
+import type { PortfolioManager } from '../../src/backend/portfolio/manager.ts';
 import { DeepLearningResearchEngine } from '../../src/backend/research/deepLearningEngine.ts';
 import {
   computeBlackScholesGreeks,
@@ -17,6 +23,8 @@ import {
   solveImpliedVolatilityBsm,
 } from '../../src/backend/research/derivativesIntelligence.ts';
 import { QuantitativeResearchEngine } from '../../src/backend/research/quantitativeEngine.ts';
+import type { StrategyEngine } from '../../src/backend/strategies/engine.ts';
+import { TradingBackgroundWorker } from '../../src/backend/workers/tradingWorker.ts';
 import type { NormalizedCandle, ProductSpec } from '../../src/shared/types/trading.ts';
 
 function buildCorrelatedCandles(
@@ -76,6 +84,12 @@ describe('Quant Research, Ichimoku, Deep Learning, Derivatives & Rate-Limit Hard
         return res.status(429).json({ success: false, error: { code: 'rate_limit', message: 'slow down' } });
       }
       return res.json({ success: true, result: [{ symbol: 'BTCUSD', mark_price: '65000' }] });
+    });
+    app.get('/v2/history/candles', (_req, res) => {
+      return res.status(503).json({ success: false, error: { code: 'upstream_busy', message: 'Busy' } });
+    });
+    app.get('/v2/profile', (_req, res) => {
+      return res.json({ success: true, result: { id: 99, email: 'demo@delta.exchange' } });
     });
 
     await new Promise<void>((resolve) => {
@@ -318,5 +332,148 @@ describe('Quant Research, Ichimoku, Deep Learning, Derivatives & Rate-Limit Hard
     expect(w1.status).toBe(200);
     expect(w2.status).toBe(200);
     expect(w3.status).toBe(429);
+  });
+
+  it('isolates public_backfill circuit breaker from public_core and private_account, counts logical failures, and prioritizes liquid crypto perps', async () => {
+    const client = new DeltaRestClient({
+      baseUrl: upstreamUrl,
+      apiKey: 'test_key_isolated_1234',
+      apiSecret: 'test_secret_isolated_5678',
+      timeoutMs: 3000,
+      maxRetries: 1,
+      minRequestIntervalMs: 0,
+    });
+
+    // Two failing candle calls (4 HTTP attempts with maxRetries=1) should count as 2 logical failures (< threshold 6)
+    await expect(
+      client.request('GET', '/v2/history/candles', { query: { symbol: 'QQQXUSD' }, bypassCache: true })
+    ).rejects.toThrow();
+    await expect(
+      client.request('GET', '/v2/history/candles', { query: { symbol: 'QQQXUSD' }, bypassCache: true })
+    ).rejects.toThrow();
+    expect(client.getDiagnostics().consecutiveUpstreamFailures).toBe(2);
+    expect(client.getDiagnostics().circuitOpenUntil).toBeNull();
+
+    // Trip public_backfill breaker after 6 consecutive exhausted failures
+    for (let i = 0; i < 4; i++) {
+      await expect(
+        client.request('GET', '/v2/history/candles', {
+          query: { symbol: `QQQXUSD_${i}` },
+          bypassCache: true,
+        })
+      ).rejects.toThrow();
+    }
+    expect(client.getDiagnostics().circuitOpenUntil).not.toBeNull();
+
+    // public_backfill is now circuit-open
+    await expect(
+      client.request('GET', '/v2/history/candles', { query: { symbol: 'BTCUSD' }, bypassCache: true })
+    ).rejects.toThrow(/public_backfill/);
+
+    // public_core (/v2/tickers) and private_account (/v2/profile) remain completely unblocked!
+    hitCountRetry = 10; // Ensure 200 OK
+    const tickers = await client.request<Array<{ symbol: string }>>('GET', '/v2/tickers', {
+      bypassCache: true,
+    });
+    expect(tickers[0].symbol).toBe('BTCUSD');
+
+    const profile = await client.request<{ id: number }>('GET', '/v2/profile', {
+      authenticated: true,
+    });
+    expect(profile.id).toBe(99);
+
+    // HistoricalBackfillService aborts remaining batches cleanly without double-retrying when RATE_LIMIT occurs
+    const store = new DurableTradingStore(undefined, false);
+    const monitor = new SystemMonitor(store);
+    const marketData = new MarketDataEngine(store, monitor);
+    let fetchCalls = 0;
+    const rateLimitedMockClient = {
+      fetchHistoricalCandles: async () => {
+        fetchCalls += 1;
+        throw new ExchangeApiError(
+          'Delta upstream circuit breaker active (public_backfill) after repeated rate-limit/upstream errors. Retrying in 15s.',
+          'RATE_LIMIT',
+          { statusCode: 429, retryable: false }
+        );
+      },
+    } as unknown as DeltaMarketDataClient;
+
+    const backfill = new HistoricalBackfillService({
+      marketDataClient: rateLimitedMockClient,
+      marketDataEngine: marketData,
+      store,
+      monitor,
+    });
+    // 1800 bars would normally trigger 4 batches; must abort immediately on batch 1 with 1 call
+    const bfRes = await backfill.backfillSeries('QQQXUSD', '15m', 1800);
+    expect(fetchCalls).toBe(1);
+    expect(bfRes.rateLimited).toBe(true);
+    expect(bfRes.incomplete).toBe(true);
+
+    // TradingBackgroundWorker prioritizes core crypto perpetuals ahead of low-volume equity perps like QQQXUSD
+    marketData.ingestProducts([
+      {
+        id: 1,
+        symbol: 'QQQXUSD',
+        description: 'QQQX Perp',
+        contractType: 'perpetual_futures',
+        settlingAsset: 'USD',
+        quotingAsset: 'USD',
+        underlyingAsset: 'QQQX',
+        tickSize: 0.01,
+        contractValue: 1,
+        initialMargin: 0.1,
+        maintenanceMargin: 0.05,
+        makerFeeRate: 0.0002,
+        takerFeeRate: 0.0005,
+        state: 'live',
+      },
+      {
+        id: 2,
+        symbol: 'BTCUSD',
+        description: 'BTC Perp',
+        contractType: 'perpetual_futures',
+        settlingAsset: 'USD',
+        quotingAsset: 'USD',
+        underlyingAsset: 'BTC',
+        tickSize: 0.5,
+        contractValue: 0.001,
+        initialMargin: 0.01,
+        maintenanceMargin: 0.005,
+        makerFeeRate: 0.0002,
+        takerFeeRate: 0.0005,
+        state: 'live',
+      },
+      {
+        id: 3,
+        symbol: 'DOGEUSD',
+        description: 'DOGE Perp',
+        contractType: 'perpetual_futures',
+        settlingAsset: 'USD',
+        quotingAsset: 'USD',
+        underlyingAsset: 'DOGE',
+        tickSize: 0.0001,
+        contractValue: 1,
+        initialMargin: 0.02,
+        maintenanceMargin: 0.01,
+        makerFeeRate: 0.0002,
+        takerFeeRate: 0.0005,
+        state: 'live',
+      },
+    ]);
+    const worker = new TradingBackgroundWorker({
+      exchange: { marketData: new DeltaMarketDataClient(client) } as unknown as DeltaExchangeClient,
+      marketData,
+      backfill,
+      strategies: {} as StrategyEngine,
+      portfolio: {} as PortfolioManager,
+      execution: {} as DemoExecutionEngine,
+      monitor,
+      store,
+    });
+    const active = worker.getActiveCoreSymbols();
+    expect(active[0]).toBe('BTCUSD');
+    expect(active[1]).toBe('DOGEUSD');
+    expect(active.indexOf('DOGEUSD')).toBeLessThan(active.indexOf('QQQXUSD'));
   });
 });

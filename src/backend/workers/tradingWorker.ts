@@ -115,16 +115,34 @@ export class TradingBackgroundWorker {
     });
   }
 
-  private getActiveCoreSymbols(): string[] {
+  public getActiveCoreSymbols(): string[] {
     const livePerps = Object.values(this.store.getState().products)
       .filter((p) => p.contractType === 'perpetual_futures' && p.state === 'live')
       .map((p) => p.symbol);
     if (livePerps.length === 0) {
       return ['BTCUSD', 'ETHUSD', 'SOLUSD', 'XRPUSD'];
     }
+
+    const secondaryPreferredOrder = [
+      'DOGEUSD',
+      'ADAUSD',
+      'AVAXUSD',
+      'LINKUSD',
+      'XAUTUSD',
+      'PAXGUSD',
+      '1000SHIBUSD',
+    ];
     const preferred: string[] = DEFAULT_WATCHLIST_SYMBOLS.filter((s) => livePerps.includes(s));
-    const extras = livePerps.filter((s) => !preferred.includes(s)).slice(0, 8);
-    return Array.from(new Set([...preferred, ...extras]));
+    const secondary: string[] = secondaryPreferredOrder.filter(
+      (s) => livePerps.includes(s) && !preferred.includes(s)
+    );
+
+    const tickers = this.store.getState().tickers;
+    const remaining = livePerps
+      .filter((s) => !preferred.includes(s) && !secondary.includes(s))
+      .sort((a, b) => (tickers[b]?.volume24h ?? 0) - (tickers[a]?.volume24h ?? 0));
+
+    return Array.from(new Set([...preferred, ...secondary, ...remaining])).slice(0, 12);
   }
 
   public async runInitialBootstrap(): Promise<void> {
@@ -163,6 +181,9 @@ export class TradingBackgroundWorker {
       this.monitor.log('ERROR', 'DeltaREST', `Bootstrap failed: ${msg}`);
     }
 
+    // Verify private account connectivity independently before bulk candle backfill
+    await this.runPrivateAccountHealthCheck(true);
+
     const backfillSymbols = activeSymbols.slice(0, 5);
     const primaryTimeframes: Timeframe[] = ['15m', '1h', '4h'];
 
@@ -185,13 +206,20 @@ export class TradingBackgroundWorker {
         // Non-fatal if an individual symbol book/trades poll fails
       }
 
+      let hitBackfillRateLimit = false;
       for (const tf of primaryTimeframes) {
-        await this.backfill.backfillSeries(symbol, tf, 300).catch(() => undefined);
+        const res = await this.backfill.backfillSeries(symbol, tf, 300).catch(() => undefined);
+        if (res?.rateLimited) {
+          hitBackfillRateLimit = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 140));
       }
       this.strategies.evaluateAllEnabledForSymbol(symbol);
+      if (hitBackfillRateLimit) {
+        break;
+      }
     }
-
-    await this.runPrivateAccountHealthCheck(true);
 
     if (this.orchestrator) {
       await this.orchestrator.recoverOnStartup().catch((err) => {
@@ -250,6 +278,8 @@ export class TradingBackgroundWorker {
         }
       }
 
+      this.monitor.setRestApiStatus('healthy');
+
       for (const sym of activeSymbols.slice(0, 4)) {
         const product = this.marketData.getProduct(sym);
         const depthRes = await this.exchange.marketData
@@ -259,9 +289,8 @@ export class TradingBackgroundWorker {
           this.marketData.ingestOrderBookDepth(depthRes.depth);
           this.marketData.ingestOrderBook(depthRes.l1);
         }
+        await new Promise((r) => setTimeout(r, 100));
       }
-
-      this.monitor.setRestApiStatus('healthy');
     } catch (err) {
       this.monitor.setRestApiStatus('degraded');
       const msg = err instanceof Error ? err.message : 'Ticker refresh failed';

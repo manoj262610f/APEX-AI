@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import fs from 'fs';
 import {
   DELTA_INDIA_TESTNET_REST_URL,
   DELTA_INDIA_TESTNET_WS_URL,
@@ -6,6 +7,26 @@ import {
 } from '../../shared/constants/trading.ts';
 
 dotenv.config();
+
+export function resolveServerSecret(
+  envVarName: string,
+  fileEnvVarName = `${envVarName}_FILE`
+): string {
+  const direct = (process.env[envVarName] || '').trim();
+  if (direct.length > 0) return direct;
+
+  const filePath = (process.env[fileEnvVarName] || '').trim();
+  if (filePath.length > 0) {
+    try {
+      if (fs.existsSync(filePath)) {
+        return fs.readFileSync(filePath, 'utf-8').trim();
+      }
+    } catch {
+      // Ignore unreadable secret mount paths cleanly
+    }
+  }
+  return '';
+}
 
 export interface AppConfig {
   port: number;
@@ -17,6 +38,9 @@ export interface AppConfig {
   deltaWsUrl: string;
   deltaApiKey: string;
   deltaApiSecret: string;
+  expectedCloudRunProject: string;
+  expectedRegion: string;
+  expectedOutboundIp: string | null;
 }
 
 export function isAllowedTestnetUrl(urlStr: string): boolean {
@@ -108,16 +132,21 @@ export function getAppConfig(): AppConfig {
     console.warn('[APEX_AI Config] Non-testnet Delta URL rejected; never switching to production.');
   }
 
+  const expectedIp = (process.env.EXPECTED_OUTBOUND_IP || '').trim();
+
   return {
     port: Number(process.env.PORT || 3000),
     nodeEnv: process.env.NODE_ENV || 'development',
     tradingMode: TRADING_MODE,
-    appUrl: process.env.APP_URL || 'http://localhost:3000',
-    geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
+    appUrl: (process.env.APP_URL || 'http://localhost:3000').trim(),
+    geminiApiKey: resolveServerSecret('GEMINI_API_KEY'),
     deltaRestBaseUrl,
     deltaWsUrl,
-    deltaApiKey: (process.env.DELTA_API_KEY || '').trim(),
-    deltaApiSecret: (process.env.DELTA_API_SECRET || '').trim(),
+    deltaApiKey: resolveServerSecret('DELTA_API_KEY'),
+    deltaApiSecret: resolveServerSecret('DELTA_API_SECRET'),
+    expectedCloudRunProject: (process.env.GCP_PROJECT_ID || 'hypnic-factor-nlcf1').trim(),
+    expectedRegion: (process.env.EXPECTED_CLOUD_RUN_REGION || 'asia-south1').trim(),
+    expectedOutboundIp: expectedIp.length > 0 ? expectedIp : null,
   };
 }
 
@@ -127,4 +156,8 @@ export function hasDeltaCredentials(config: AppConfig = getAppConfig()): boolean
 
 export function hasGeminiKey(config: AppConfig = getAppConfig()): boolean {
   return config.geminiApiKey.length > 0 && config.geminiApiKey !== 'MY_GEMINI_API_KEY';
+}
+
+export function hasCredentialVaultEncryptionKey(): boolean {
+  return resolveServerSecret('CREDENTIALS_ENCRYPTION_KEY').length > 0;
 }
